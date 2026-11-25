@@ -1,0 +1,227 @@
+import { collapse, normalizeName } from '../lib/text.js';
+import { isoDay } from '../lib/time.js';
+import { classifyImpact } from '../azure/pir.js';
+import { clusterIntervals } from './observed.js';
+import { worst } from './status.js';
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** "20:30 UTC on Sep 30" */
+export function stamp(ms) {
+  const d = new Date(ms);
+  const hh = String(d.getUTCHours()).padStart(2, '0');
+  const mm = String(d.getUTCMinutes()).padStart(2, '0');
+  return `${hh}:${mm} UTC on ${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
+}
+
+const uniq = (list) => [...new Set(list)];
+const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Region keys mentioned in free text; used only until the history tags have been fetched. */
+export function guessRegions(text, catalog) {
+  let rest = text;
+  const keys = [];
+  for (const region of [...catalog.regions].sort((a, b) => b.name.length - a.name.length)) {
+    const rx = new RegExp(`\\b${escapeRegex(region.name)}\\b`, 'i');
+    if (rx.test(rest)) {
+      keys.push(region.key);
+      rest = rest.replace(rx, ' ');
+    }
+  }
+  if (keys.length < 2 && /\b(?:multiple|several|many|all) regions\b|\bglobal(?:ly)?\b|\bworldwide\b/i.test(text)) keys.push('global');
+  return keys;
+}
+
+/** Product ids whose names appear in free text; fallback while history tags are missing. */
+export function guessProducts(text, catalog) {
+  const haystack = normalizeName(text);
+  return Object.values(catalog.productsById)
+    .filter((p) => normalizeName(p.name).length >= 6 && haystack.includes(normalizeName(p.name)))
+    .map((p) => p.id);
+}
+
+const LEVEL_WORD = {
+  major_outage: 'Critical status',
+  partial_outage: 'Warning status',
+  degraded_performance: 'Degraded status',
+  information: 'Informational notice',
+};
+
+function listNames(names, noun, limit = 3) {
+  if (names.length <= limit) return names.join(', ').replace(/, ([^,]*)$/, names.length > 1 ? ' and $1' : ', $1');
+  return `${names.slice(0, limit - 1).join(', ')} and ${names.length - (limit - 1)} more ${noun}`;
+}
+
+function pirIncident(pir, catalog, tags) {
+  const tag = tags[pir.id];
+  const text = `${pir.title} ${pir.summary}`;
+  const products = tag
+    ? uniq(tag.products.flatMap((slug) => catalog.productIdsBySlug[slug] ?? []))
+    : guessProducts(text, catalog);
+  const regions = tag
+    ? uniq(tag.regions.map((slug) => catalog.regionKeyBySlug[slug]).filter(Boolean))
+    : guessRegions(text, catalog);
+
+  return {
+    id: pir.id,
+    source: 'pir',
+    title: pir.title,
+    impact: classifyImpact({ regions, text }),
+    status: 'resolved',
+    date: isoDay(pir.start),
+    startedAt: pir.start,
+    resolvedAt: pir.end,
+    approximate: Boolean(pir.approximate),
+    preliminary: Boolean(pir.preliminary),
+    products,
+    regions,
+    tagged: Boolean(tag),
+    summary: pir.summary,
+    intro: pir.intro,
+    sections: pir.sections,
+    updates: [
+      {
+        status: 'resolved',
+        body: `Impact occurred from ${stamp(pir.start)} to ${stamp(pir.end)}.`,
+        at: pir.end,
+      },
+      { status: 'postmortem', body: pir.summary, at: null },
+    ],
+  };
+}
+
+function observedIncidents(events, catalog, now) {
+  return events.map((event) => {
+    const productIds = uniq(event.items.map((i) => i.product));
+    const regionKeys = uniq(event.items.map((i) => (/non-regional$/.test(i.region) ? 'global' : i.region)));
+    const level = event.items.reduce((acc, i) => worst(acc, i.level), 'operational');
+    const productNames = productIds.map((id) => catalog.productsById[id]?.name ?? id);
+    const regionNames = regionKeys.map((k) => (k === 'global' ? 'all regions' : catalog.regionsByKey[k]?.name ?? k));
+    const where = regionNames.length <= 2 ? ` in ${regionNames.join(' and ')}` : ` in ${regionNames.length} regions`;
+    const what = listNames(productNames, 'services');
+    const resolved = event.end !== null;
+
+    return {
+      id: `obs-${new Date(event.start).toISOString().replace(/[-:]/g, '').slice(0, 13)}`,
+      source: 'observed',
+      title: `${LEVEL_WORD[level] ?? 'Status change'} for ${what}${where}`,
+      impact: level,
+      status: resolved ? 'resolved' : 'investigating',
+      date: isoDay(event.start),
+      startedAt: event.start,
+      resolvedAt: event.end,
+      products: productIds,
+      regions: regionKeys,
+      summary: `Azure's status page flagged ${what}${where}.`,
+      sections: [],
+      updates: [
+        ...(resolved
+          ? [{ status: 'resolved', body: 'Azure status no longer reports an issue for these services.', at: event.end }]
+          : []),
+        {
+          status: 'investigating',
+          body: `Azure's status page began reporting issues for ${what}${where}. Use Azure Service Health for impact that applies to your subscriptions.`,
+          at: event.start,
+        },
+      ],
+    };
+  });
+}
+
+function officialIncidents(rssItems, now) {
+  return rssItems.map((item) => {
+    const resolved = item.status === 'resolved' || item.gone;
+    const at = item.publishedAt ?? item.firstSeen ?? now;
+    return {
+      id: item.id,
+      source: 'azure',
+      title: collapse(item.title) || 'Azure status update',
+      impact: 'partial_outage',
+      status: item.gone && item.status !== 'resolved' ? 'resolved' : item.status,
+      date: isoDay(at),
+      startedAt: at,
+      resolvedAt: resolved ? item.lastSeen ?? at : null,
+      products: [],
+      regions: [],
+      summary: item.text.split('\n')[0] ?? '',
+      sections: [],
+      updates: [{ status: item.status, body: item.html || item.text, html: true, at }],
+    };
+  });
+}
+
+/** Active events shown on the status page that the RSS feed does not describe. */
+function pageEventIncidents(events, rssItems, now) {
+  return events
+    .filter((e) => !rssItems.some((r) => r.text.includes(e.text.slice(0, 60))))
+    .map((e) => ({
+      id: `az-page-${normalizeName(e.text).slice(0, 12)}`,
+      source: 'azure',
+      title: collapse(e.text).split(/(?<=[.!?])\s/)[0].slice(0, 140),
+      impact: 'partial_outage',
+      status: 'investigating',
+      date: isoDay(now),
+      startedAt: now,
+      resolvedAt: null,
+      products: [],
+      regions: [],
+      summary: e.text.slice(0, 300),
+      sections: [],
+      updates: [{ status: 'investigating', body: e.html || e.text, html: true, at: now }],
+    }));
+}
+
+const overlaps = (a, b, now) => a.startedAt <= (b.resolvedAt ?? now) && b.startedAt <= (a.resolvedAt ?? now);
+
+/**
+ * Merge every source into one incident list (newest first) and the flat outage intervals the
+ * uptime maths runs on.
+ *
+ * - PIRs (resolved, authoritative, tagged with products/regions)
+ * - observed events from status-page snapshots (cover the gap before a PIR is published)
+ * - official RSS items / page events (text only)
+ */
+export function buildIncidents({ catalog, pirs, tags = {}, observedIntervals = [], rssItems = [], pageEvents = [], now }) {
+  const pirList = pirs.map((p) => pirIncident(p, catalog, tags));
+  const official = [...officialIncidents(rssItems, now), ...pageEventIncidents(pageEvents, rssItems, now)];
+  const observedAll = observedIncidents(clusterIntervals(observedIntervals, now), catalog, now);
+
+  // An observed event is redundant once a PIR or an official post covers the same time window.
+  const redirect = {};
+  const observed = [];
+  for (const obs of observedAll) {
+    const cover =
+      pirList.find((p) => overlaps(p, obs, now) && p.products.some((id) => obs.products.includes(id))) ??
+      official.find((o) => overlaps(o, obs, now));
+    if (cover) redirect[obs.id] = cover.id;
+    else observed.push(obs);
+  }
+
+  const incidents = [...official, ...observed, ...pirList].sort((a, b) => b.startedAt - a.startedAt);
+
+  const intervals = [];
+  for (const incident of pirList) {
+    for (const product of incident.products) {
+      intervals.push({
+        incidentId: incident.id,
+        product,
+        regions: incident.regions.length ? incident.regions : null,
+        level: incident.impact,
+        start: incident.startedAt,
+        end: incident.resolvedAt,
+      });
+    }
+  }
+  for (const iv of observedIntervals) {
+    const owner = observedAll.find((o) => o.products.includes(iv.product) && o.startedAt <= iv.start && iv.start <= (o.resolvedAt ?? now));
+    intervals.push({
+      incidentId: owner ? redirect[owner.id] ?? owner.id : null,
+      product: iv.product,
+      regions: [/non-regional$/.test(iv.region) ? 'global' : iv.region],
+      level: iv.level,
+      start: iv.start,
+      end: iv.end,
+    });
+  }
+  return { incidents, intervals };
+}

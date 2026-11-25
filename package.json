@@ -1,0 +1,21 @@
+{
+  "name": "azure-health-page",
+  "version": "1.0.0",
+  "description": "A status.claude.com-style status page for Microsoft Azure, built from the public Azure status feeds.",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "demo": "DEMO=1 PORT=3001 node server.js",
+    "build:static": "node scripts/build-static.mjs",
+    "preview": "node scripts/preview.mjs",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "cheerio": "^1.0.0"
+  }
+}

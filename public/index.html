@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- Every URL in the app is relative to this base: "/" when served by server.js, "/<repo>/" on a GitHub project site (rewritten by the static build). -->
+    <base href="/" />
+    <title>Azure Status</title>
+    <meta name="description" content="Real-time and historical data on Azure service health, built from the public Azure status page and post incident reviews." />
+    <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+    <link rel="alternate" type="application/rss+xml" title="Azure Status - Incident History (RSS)" href="history.rss" />
+    <link rel="alternate" type="application/atom+xml" title="Azure Status - Incident History (Atom)" href="history.atom" />
+    <link rel="stylesheet" href="css/status.css" />
+  </head>
+  <body>
+    <div id="ribbon"></div>
+    <div id="app" class="container"></div>
+    <noscript>
+      <div class="container notice">This page needs JavaScript. For the official Azure status, visit
+        <a href="https://azure.status.microsoft/">azure.status.microsoft</a>.</div>
+    </noscript>
+    <script type="module" src="js/main.js"></script>
+  </body>
+</html>

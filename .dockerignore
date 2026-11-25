@@ -1,0 +1,17 @@
+node_modules
+data
+dist
+docs
+test
+scripts
+infra
+.azure
+.git
+.github
+.playwright-mcp
+.DS_Store
+*.log
+*.md
+azure.yaml
+Dockerfile
+.dockerignore

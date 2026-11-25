@@ -1,0 +1,8 @@
+node_modules/
+data/*
+!data/.gitkeep
+dist/
+.DS_Store
+.playwright-mcp/
+.azure/
+*.log
