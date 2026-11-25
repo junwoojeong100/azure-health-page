@@ -1,5 +1,7 @@
 # Azure Status
 
+English | [한국어](README.ko.md)
+
 A [status.claude.com](https://status.claude.com/)-style status page for Microsoft Azure, built from the
 public Azure status data. Same layout and interactions as an Atlassian Statuspage (incident banners with
 update timelines, expandable service groups with 90‑day uptime bars and hover tooltips, past incidents,
@@ -71,6 +73,41 @@ reconstruction, not an SLA measurement:
   any of its services was affected.
 - **Bar color** follows the day's worst severity and deepens with duration. Days are UTC.
 
+## Update cadence
+
+The server polls Azure in the background, and the browser polls the server.
+
+| Step | Interval |
+| --- | --- |
+| Server → Azure status page (current status of every service and region, events under *Current Impact*) | 5 min |
+| Server → Azure RSS feed (official posts for active events) | 1 min |
+| Server → Azure incident history (post incident reviews) | 6 h |
+| Browser → server, home page | 60 s (5 s while the server is warming up) |
+
+A change on Azure's status page therefore shows up here within about 6 minutes (5 min server + 60 s browser), and an RSS
+post within about 2 minutes. The history, uptime and incident pages load when you open them. If the status page data has not
+been refreshed for 15 minutes (3 × its interval), the home page shows a "hasn't refreshed" notice and keeps the last known
+state. Change the server intervals with `STATUS_REFRESH_MS`, `RSS_REFRESH_MS` and `HISTORY_REFRESH_MS` (see
+[Configuration](#configuration)); on Container Apps, add them to the container `env` in `infra/main.bicep`.
+
+## Why "Past Incidents" can be empty
+
+The home page lists the last 15 days, one block per day, and prints "No incidents reported" for a day without an incident.
+An empty list is normal, not a loading problem: Azure only publishes *widespread* incidents, and they are rare. For example,
+on 2026-11-25 Azure's own history listed 79 post incident reviews since November 2021, the newest from 30 September 2026,
+and its status page showed *All Systems Operational*.
+
+It fills in by itself, from two sources:
+
+1. **Live observation.** Every status poll records which service/region cells are not *Good*. An issue that appears on
+   Azure's status page while the server is running shows up in the banner and bars right away, and moves to Past Incidents
+   once it is resolved. This only covers the time since the server last (re)started.
+2. **Post incident reviews.** Azure usually publishes a PIR days to two weeks after an incident. The history poll (every
+   6 h) picks it up and places it on the incident's start date, even if the page was not watching at the time.
+
+Older incidents are always on `/history` (all 79 in the example above), and `npm run demo` shows what the home page looks
+like with incidents.
+
 ## Configuration
 
 | Variable | Default | |
@@ -79,7 +116,7 @@ reconstruction, not an SLA measurement:
 | `HOST` | `127.0.0.1` | Use `0.0.0.0` in a container |
 | `PUBLIC_URL` | from `Host` header | Base URL used in feeds and the compatibility API |
 | `DATA_DIR` | `data` | Where `state.json` is cached |
-| `STATUS_REFRESH_MS` / `RSS_REFRESH_MS` / `HISTORY_REFRESH_MS` | 300000 / 60000 / 21600000 | |
+| `STATUS_REFRESH_MS` / `RSS_REFRESH_MS` / `HISTORY_REFRESH_MS` | 300000 / 60000 / 21600000 | How often the server polls Azure, in ms (see [Update cadence](#update-cadence)) |
 | `DEMO` | unset | `1` serves the simulated dataset |
 
 ## Deploy to Azure Container Apps
