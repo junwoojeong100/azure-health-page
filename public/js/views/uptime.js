@@ -1,6 +1,6 @@
 import { getSummary, getUptime } from '../data.js';
 import { footer, masthead } from '../layout.js';
-import { esc, fmtUptime, storage } from '../util.js';
+import { esc, fmtUptime, setHtml, storage } from '../util.js';
 
 const prefs = storage('local');
 const MONTH_HEADS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -42,9 +42,9 @@ export function uptimeView(app, ctx) {
     const regionOptions = (zones ?? [])
       .map((z) => `<optgroup label="${esc(z.name)}">${z.regions.map((r) => `<option value="${esc(r.key)}" ${r.key === state.region ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</optgroup>`)
       .join('');
-    $('controls').innerHTML = `<select id="year" aria-label="Year">${years}</select>
+    setHtml($('controls'), `<select id="year" aria-label="Year">${years}</select>
       <select id="region" aria-label="Region"><option value="all">All regions</option>${regionOptions}</select>
-      <span class="none">Monthly uptime. A major outage counts in full, a partial outage at 30%.</span>`;
+      <span class="none">Monthly uptime. A major outage counts in full, a partial outage at 30%.</span>`);
   }
 
   async function load() {
@@ -61,8 +61,8 @@ export function uptimeView(app, ctx) {
       if (summary) state.zones = summary.zones;
       if (data.meta) ctx.setMeta(data.meta);
       renderControls(state.zones);
-      $('table').innerHTML = tableHtml();
-      $('foot').innerHTML = footer({ back: 'current', meta: summary?.meta });
+      setHtml($('table'), tableHtml());
+      setHtml($('foot'), footer({ back: 'current', meta: summary?.meta }));
     } catch (error) {
       if (error.name === 'AbortError') return;
       $('table').innerHTML = `<div class="notice warn">${error.loading ? 'Azure status data is still loading — try again in a few seconds.' : `Couldn't load uptime (${esc(error.message)}).`}</div>`;
@@ -76,7 +76,7 @@ export function uptimeView(app, ctx) {
     const id = toggle.dataset.toggle;
     if (state.expanded.has(id)) state.expanded.delete(id);
     else state.expanded.add(id);
-    $('table').innerHTML = tableHtml();
+    setHtml($('table'), tableHtml());
   };
   const onChange = (e) => {
     if (e.target.id === 'year') state.year = Number(e.target.value);

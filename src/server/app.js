@@ -31,6 +31,15 @@ const SECURITY_HEADERS = {
 
 const PAGE_ROUTES = [/^\/$/, /^\/history\/?$/, /^\/uptime\/?$/, /^\/incidents\/[^/]+\/?$/];
 
+/** A path segment as typed; a malformed %-escape is kept as is, so it simply matches nothing. */
+function decodeSegment(segment) {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
 function send(req, res, status, body, headers = {}) {
   const buffer = Buffer.isBuffer(body) ? body : Buffer.from(body);
   const out = { ...SECURITY_HEADERS, ...headers };
@@ -75,7 +84,12 @@ export function createApp({ store, publicUrl } = {}) {
   const origin = (req) => publicUrl ?? `http://${req.headers.host ?? 'localhost'}`;
 
   async function handle(req, res) {
-    const url = new URL(req.url, 'http://localhost');
+    let url;
+    try {
+      url = new URL(req.url, 'http://localhost');
+    } catch {
+      return send(req, res, 400, 'Bad request', { 'content-type': MIME['.txt'] });
+    }
     const { pathname } = url;
 
     if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -124,7 +138,7 @@ export function createApp({ store, publicUrl } = {}) {
 
     const match = pathname.match(/^\/api\/incidents\/([^/]+)$/);
     if (match) {
-      const id = decodeURIComponent(match[1]);
+      const id = decodeSegment(match[1]);
       const incident = derived.incidents.find((i) => i.id === id);
       if (!incident) return sendJson(req, res, 404, { error: 'not_found', message: `No incident ${id}` });
       return sendJson(req, res, 200, { ...incidentDetail(incident, derived.catalog), meta });

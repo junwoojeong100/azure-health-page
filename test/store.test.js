@@ -113,6 +113,45 @@ test('an active event listed on the status page and in the RSS feed shows once, 
   assert.ok(summary.groups[0].components.some((c) => c.id === 'virtual-machines'));
 });
 
+test('an event keeps its Tracking ID and severity after it leaves the status page, and a PIR then replaces its post', async () => {
+  const title = 'Azure Cosmos DB failures in East US';
+  const rss = `<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0"><channel><title>Azure Status</title>
+  <item>
+    <guid isPermaLink="false">azure-cosmos-db-failures-in-east-us</guid>
+    <title>${title}</title>
+    <pubDate>Wed, 25 Nov 2026 10:00:00 Z</pubDate>
+    <description>&lt;p&gt;We are investigating failures for Cosmos DB customers in East US.&lt;/p&gt;</description>
+  </item>
+</channel></rss>`;
+  const events = (trackingId) => [
+    {
+      title,
+      trackingId,
+      label: 'Critical',
+      body: '<p><strong>What happened</strong></p><p>We are investigating failures for Cosmos DB customers in East US.</p>',
+      updated: '11:30 UTC on 25 November 2026',
+    },
+  ];
+
+  // AAAA-111 is the id of a PIR in the fake history; ZZZZ-999 has none.
+  for (const [trackingId, hasPir] of [['AAAA-111', true], ['ZZZZ-999', false]]) {
+    const store = new Store({ dataDir: await tempDir(), fetch: fakeAzure({ rss, events: events(trackingId) }).fetch, now: () => NOW });
+    await store.refreshStatus();
+    await store.refreshRss();
+    await store.refreshHistory();
+    assert.deepEqual(Object.values(store.state.rss.archive).map((i) => [i.trackingId, i.code]), [[trackingId, 'c']]);
+
+    // The event is resolved: gone from the status page and from the feed.
+    store.fetch = fakeAzure().fetch;
+    await store.refreshStatus();
+    await store.refreshRss();
+    const official = store.derive().incidents.filter((i) => i.source === 'azure');
+    if (hasPir) assert.deepEqual(official, [], `${trackingId}: listed once, as the PIR`);
+    else assert.deepEqual(official.map((i) => [i.status, i.impact]), [['resolved', 'major_outage']], `${trackingId}: keeps its Critical severity`);
+  }
+});
+
 test('a live warning plus an official RSS post shows up as an active incident on the summary', async () => {
   const { fetch } = fakeAzure({ rss: sampleRss });
   const store = new Store({ dataDir: await tempDir(), fetch, now: () => NOW });

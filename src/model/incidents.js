@@ -141,29 +141,48 @@ function leadLine(text) {
 const eventImpact = (event) => LEVEL_FROM_CELL[event.code] ?? 'partial_outage';
 
 /** One event seen on both the status page and in the RSS feed: same title, else the same opening text. */
-function sameEvent(event, item) {
+export function sameEvent(event, item) {
   const title = normalizeName(event.title);
   if (title && title === normalizeName(item.title)) return true;
   const opening = normalizeName(event.text).slice(0, 60);
   return opening.length >= 40 && normalizeName(item.text).includes(opening);
 }
 
-function officialIncidents(rssItems, pageEvents, now) {
+/** Products and regions named by an RSS post's categories (the feed lists both kinds, undistinguished). */
+function scopeOf(categories, catalog) {
+  const productIds = new Map(Object.values(catalog.productsById).map((p) => [normalizeName(p.name), p.id]));
+  const regionKeys = new Map(catalog.regions.map((r) => [normalizeName(r.name), r.key]));
+  const products = [];
+  const regions = [];
+  for (const category of categories ?? []) {
+    const key = normalizeName(category);
+    const product = productIds.get(key) ?? productIds.get(`azure${key}`); // the feed says "Container Registry" for "Azure Container Registry"
+    if (product) products.push(product);
+    else if (regionKeys.has(key)) regions.push(regionKeys.get(key));
+    else if (key === 'publicnonregional') regions.push('global');
+  }
+  return { products: uniq(products), regions: uniq(regions) };
+}
+
+function officialIncidents(rssItems, pageEvents, catalog, now) {
   return rssItems.map((item) => {
     const event = pageEvents.find((e) => sameEvent(e, item));
     const resolved = item.status === 'resolved' || item.gone;
     const at = item.publishedAt ?? item.firstSeen ?? now;
+    const { products, regions } = scopeOf(item.categories, catalog);
     return {
       id: item.id,
       source: 'azure',
+      // The status page gives the severity and Tracking ID; the store keeps them on the post for when the event leaves it.
+      trackingId: event?.trackingId || item.trackingId || null,
       title: collapse(item.title) || 'Azure status update',
-      impact: event ? eventImpact(event) : 'partial_outage',
+      impact: event ? eventImpact(event) : LEVEL_FROM_CELL[item.code] ?? 'partial_outage',
       status: item.gone && item.status !== 'resolved' ? 'resolved' : item.status,
       date: isoDay(at),
       startedAt: at,
       resolvedAt: resolved ? item.lastSeen ?? at : null,
-      products: [],
-      regions: [],
+      products,
+      regions,
       summary: leadLine(item.text),
       sections: [],
       updates: [{ status: item.status, body: item.html || item.text, html: true, at: event?.updatedAt ?? at }],
@@ -183,6 +202,7 @@ function pageEventIncidents(events, rssItems, now) {
       return {
         id: `az-page-${normalizeName(e.trackingId || title).slice(0, 24)}`,
         source: 'azure',
+        trackingId: e.trackingId || null,
         title,
         impact: eventImpact(e),
         status,
@@ -210,8 +230,13 @@ const overlaps = (a, b, now) => a.startedAt <= (b.resolvedAt ?? now) && b.starte
  */
 export function buildIncidents({ catalog, pirs, tags = {}, observedIntervals = [], rssItems = [], pageEvents = [], now }) {
   const pirList = pirs.map((p) => pirIncident(p, catalog, tags));
-  const official = [...officialIncidents(rssItems, pageEvents, now), ...pageEventIncidents(pageEvents, rssItems, now)];
+  const official = [...officialIncidents(rssItems, pageEvents, catalog, now), ...pageEventIncidents(pageEvents, rssItems, now)];
   const observedAll = observedIncidents(clusterIntervals(observedIntervals, now), catalog, now);
+
+  // The Tracking ID on the status page is the id of the post incident review that follows, so once the PIR
+  // exists its resolved official post is the same incident and is listed only once, as the PIR.
+  const pirIds = new Set(pirs.map((p) => p.id));
+  const supersededBy = (incident) => (incident.status === 'resolved' && incident.trackingId && pirIds.has(incident.trackingId) ? incident.trackingId : null);
 
   // An observed event is redundant once a PIR or an official post covers the same time window.
   const redirect = {};
@@ -220,11 +245,11 @@ export function buildIncidents({ catalog, pirs, tags = {}, observedIntervals = [
     const cover =
       pirList.find((p) => overlaps(p, obs, now) && p.products.some((id) => obs.products.includes(id))) ??
       official.find((o) => overlaps(o, obs, now));
-    if (cover) redirect[obs.id] = cover.id;
+    if (cover) redirect[obs.id] = supersededBy(cover) ?? cover.id;
     else observed.push(obs);
   }
 
-  const incidents = [...official, ...observed, ...pirList].sort((a, b) => b.startedAt - a.startedAt);
+  const incidents = [...official.filter((o) => !supersededBy(o)), ...observed, ...pirList].sort((a, b) => b.startedAt - a.startedAt);
 
   const intervals = [];
   for (const incident of pirList) {

@@ -52,7 +52,7 @@ All of it is public and fetched server‑side (the browser never talks to Azure)
 | Source | Used for | Refresh |
 | --- | --- | --- |
 | `azure.status.microsoft/en-us/status/` (the ~7 MB products × regions table) | Current status of every service in every region, and any active event posted above the tables (title, tracking ID, severity, text) | 5 min |
-| `rssfeed.azure.status.microsoft/en-us/status/feed/` | Official posts for active events | 1 min |
+| `rssfeed.azure.status.microsoft/en-us/status/feed/` | Official posts for active events, with the products and regions Azure lists for them | 1 min |
 | `azure.status.microsoft/en-us/status/history/` and its history API | Post incident reviews (PIRs), with the products and regions Azure files each under | 6 h |
 
 ### How bars, uptime and severity are derived
@@ -103,7 +103,8 @@ It fills in by itself, from two sources:
    Azure's status page while the server is running shows up in the banner and bars right away, and moves to Past Incidents
    once it is resolved. This only covers the time since the server last (re)started.
 2. **Post incident reviews.** Azure usually publishes a PIR days to two weeks after an incident. The history poll (every
-   6 h) picks it up and places it on the incident's start date, even if the page was not watching at the time.
+   6 h) picks it up and places it on the incident's start date, even if the page was not watching at the time. The PIR
+   replaces the official post of the same incident: its id is the Tracking ID the status page showed for the event.
 
 Older incidents are always on `/history` (all 79 in the example above), and `npm run demo` shows what the home page looks
 like with incidents.

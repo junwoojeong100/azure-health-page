@@ -71,9 +71,11 @@ function parseSegment(segment, { fallbackYear, china }) {
 
   const endDate = d2 ?? d1;
   const startDate = d1 ?? d2;
-  const endYear = endDate.year ?? startDate.year ?? fallbackYear;
-  let startYear = startDate.year ?? endYear;
-  if (!startDate.year && startDate.month > endDate.month) startYear = endYear - 1;
+  // The history date is the incident's start date, so it anchors the year when the text leaves it out; the
+  // end then falls on or after the start, which makes a window from December into January cross New Year.
+  const wraps = endDate.month < startDate.month;
+  const startYear = startDate.year ?? (endDate.year == null ? fallbackYear : endDate.year - (wraps ? 1 : 0));
+  const endYear = endDate.year ?? startYear + (wraps ? 1 : 0);
 
   const start = toMs(startDate, t1, startYear);
   if (!t2) return { start, end: null };
@@ -83,6 +85,16 @@ function parseSegment(segment, { fallbackYear, china }) {
   return end >= start ? { start, end } : null;
 }
 
+/** The impact windows written in the sentence that starts at `from` (several when it says "and again between"). */
+function windowsFrom(lead, from, context) {
+  const clause = lead.slice(from, from + 600);
+  const sentence = clause.split(/(?<=[a-zA-Z0-9)])\.\s+(?=[A-Z])/)[0];
+  return sentence
+    .split(/\band\s+(?:again\s+)?between\b/i)
+    .map((segment) => parseSegment(segment, context))
+    .filter(Boolean);
+}
+
 /**
  * Find the impact window in the opening sentence of a PIR ("Between 20:30 UTC on 30 September
  * 2026 and 02:15 UTC on 1 October 2026, ..."). Falls back to a default window on the incident
@@ -90,17 +102,18 @@ function parseSegment(segment, { fallbackYear, china }) {
  */
 export function extractWindow(text, { date, title = '' } = {}) {
   const fallbackYear = Number(String(date).slice(0, 4)) || new Date().getUTCFullYear();
-  const china = /china/i.test(`${title} ${text.slice(0, 600)}`);
+  const context = { fallbackYear, china: /china/i.test(`${title} ${text.slice(0, 600)}`) };
   const lead = collapse(text);
-  const from = lead.search(/\b(?:Between|Starting at|Starting|From)\b/);
-  const clause = (from >= 0 ? lead.slice(from) : '').slice(0, 600);
-  const sentence = clause.split(/(?<=[a-zA-Z0-9)])\.\s+(?=[A-Z])/)[0];
 
-  const windows = sentence
-    .split(/\band\s+(?:again\s+)?between\b/i)
-    .map((segment) => parseSegment(segment, { fallbackYear, china }))
-    .filter(Boolean);
-
+  const opener = lead.search(/\b(?:Between|Starting at|Starting|From)\b/);
+  let windows = opener >= 0 ? windowsFrom(lead, opener, context) : [];
+  if (!windows.length) {
+    // Some PIRs put the window at the end of the sentence: "..., between 00:55 UTC and 06:28 UTC on 12 July 2024."
+    for (const match of lead.slice(0, 1500).matchAll(/\bbetween\b/gi)) {
+      windows = windowsFrom(lead, match.index, context).filter((w) => w.end !== null);
+      if (windows.length) break;
+    }
+  }
   if (windows.length) {
     const start = Math.min(...windows.map((w) => w.start));
     const known = windows.filter((w) => w.end !== null);

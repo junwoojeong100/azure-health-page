@@ -50,7 +50,7 @@ Node.js 20 이상이 필요합니다. 처음 시작하면 전체 인시던트 �
 | 출처 | 용도 | 갱신 |
 | --- | --- | --- |
 | `azure.status.microsoft/en-us/status/` (약 7 MB의 제품 × 리전 표) | 모든 리전 모든 서비스의 현재 상태와 표 위에 게시되는 진행 중 이벤트(제목, 추적 ID, 심각도, 본문) | 5분 |
-| `rssfeed.azure.status.microsoft/en-us/status/feed/` | 진행 중 이벤트에 대한 공식 게시물 | 1분 |
+| `rssfeed.azure.status.microsoft/en-us/status/feed/` | 진행 중 이벤트에 대한 공식 게시물과 Azure가 표시한 영향 제품·리전 | 1분 |
 | `azure.status.microsoft/en-us/status/history/`와 히스토리 API | 사후 검토(PIR)와 Azure가 각 PIR에 분류한 제품·리전 | 6시간 |
 
 ### 막대, 가동률, 심각도 계산 방식
@@ -99,7 +99,8 @@ Container Apps에서는 `infra/main.bicep`의 컨테이너 `env`에 추가합니
    이상이 나타나면 바로 배너와 막대에 반영되고, 해결되면 Past Incidents로 옮겨집니다. 서버가 마지막으로 (재)시작된 이후의
    기간만 해당합니다.
 2. **사후 검토(PIR).** Azure는 보통 사고 후 며칠에서 2주 뒤에 PIR을 게시합니다. 히스토리 폴링(6시간마다)이 이를 가져와
-   인시던트 시작 날짜에 배치하므로, 그 시점에 페이지가 지켜보고 있지 않았더라도 나타납니다.
+   인시던트 시작 날짜에 배치하므로, 그 시점에 페이지가 지켜보고 있지 않았더라도 나타납니다. PIR은 같은 인시던트의 공식
+   게시물을 대체합니다. PIR의 ID가 상태 페이지가 이벤트에 표시한 Tracking ID와 같기 때문입니다.
 
 지난 인시던트는 항상 `/history`에서 볼 수 있습니다(위 예시에서는 79건 전부). 인시던트가 있을 때 메인 페이지가 어떻게
 보이는지는 `npm run demo`로 확인할 수 있습니다.
