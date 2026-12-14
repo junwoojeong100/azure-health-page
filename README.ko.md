@@ -175,10 +175,12 @@ status refresh recovered (failing since 2026-12-14T03:10:00.000Z)
 
 ```kusto
 ContainerAppConsoleLogs
-| where Log has_any ("event ", "rss post", "post-incident review", "refresh failed", "refresh recovered")
+| where Log matches regex @"\] (event |rss (post|feed)|post-incident review published|\.\.\. and \d+ more|history loaded|\w+ refresh (failed|recovered))"
 | project TimeGenerated, Log
 | order by TimeGenerated desc
 ```
+
+서버가 출력한 모든 줄을 보려면 `where` 줄을 빼세요.
 
 작업 영역 없이도 실시간 출력은 `az containerapp logs show -g <리소스 그룹> -n <앱> --tail 50`으로 볼 수 있습니다.
 

@@ -181,10 +181,12 @@ request logs are left out on purpose, so they cannot use up the workspace's dail
 
 ```kusto
 ContainerAppConsoleLogs
-| where Log has_any ("event ", "rss post", "post-incident review", "refresh failed", "refresh recovered")
+| where Log matches regex @"\] (event |rss (post|feed)|post-incident review published|\.\.\. and \d+ more|history loaded|\w+ refresh (failed|recovered))"
 | project TimeGenerated, Log
 | order by TimeGenerated desc
 ```
+
+Drop the `where` line to see everything the server printed.
 
 Without the workspace you can still read the live output: `az containerapp logs show -g <resource-group> -n <app> --tail 50`.
 
