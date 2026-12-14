@@ -63,7 +63,8 @@ const impactMatrix = (products) => `<thead><tr class="status-table-head"><th><sp
 /**
  * @param overrides { [zoneId]: { [productName]: { [regionKey|'non-regional']: label } } }
  * @param events active events: [{ title, body, label, trackingId, updated }] (none = "no active events")
- * @param impacted products listed in the Current Impact matrix while an event is active
+ * @param impacted products listed as affected while an event is active: in the Current Impact matrix and in an
+ *   "Impacted services" block at the top of each zone table that offers them
  */
 export function statusPageHtml({ overrides = {}, events = [], impacted = ['Virtual Machines', 'Azure Cosmos DB'] } = {}) {
   const tabs = ['current-impact', 'americas', 'europe']
@@ -92,6 +93,16 @@ export function statusPageHtml({ overrides = {}, events = [], impacted = ['Virtu
           })
           .join('');
         rows.push(`<tr><td>\n  ${product.name}\n</td>${cells}</tr>`);
+      }
+
+      // While an event is active, each zone table starts with the affected products again, before any category.
+      const affected = events.length ? PRODUCTS.filter((p) => impacted.includes(p.name) && p.zones.includes(zone)) : [];
+      if (affected.length) {
+        const copies = affected.map((product) => {
+          const cells = regions.map((region) => cell(keyOf(region) === 'non-regional' ? '' : 'Warning')).join('');
+          return `<tr class=""><td>\n  <span>${product.name}</span>\n</td>${cells}</tr>`;
+        });
+        rows.unshift(`<tr class="status-incident"><td colspan="${regions.length + 1}">Impacted services</td></tr>`, ...copies);
       }
       return `<table data-zone-name="${zone}" class="table status-table table-bordered table-striped region-status-table default">
         <thead><tr class="status-table-head"><th><span>Products and services</span></th>${regions.map(headerCell).join('')}</tr></thead>

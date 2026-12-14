@@ -107,6 +107,10 @@ test('an active event listed on the status page and in the RSS feed shows once, 
   assert.deepEqual(summary.active.map((i) => [i.title, i.status, i.impact]), [[title, 'identified', 'partial_outage']]);
   assert.equal(summary.active[0].updates[0].at, Date.UTC(2026, 10, 25, 11, 30), 'timestamp of the latest post, from the status page');
   assert.ok(!summary.past.some((day) => day.incidents.some((i) => i.title === title)), 'not listed as resolved');
+
+  // The "Impacted services" copies Azure shows during an event must not add a group or change product ids.
+  assert.deepEqual(summary.groups.map((g) => g.id), ['compute', 'databases']);
+  assert.ok(summary.groups[0].components.some((c) => c.id === 'virtual-machines'));
 });
 
 test('a live warning plus an official RSS post shows up as an active incident on the summary', async () => {
