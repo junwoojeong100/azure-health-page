@@ -25,7 +25,8 @@ npm test
 
 Requires Node.js 20+. The first start takes ~40 s to tag the full incident archive in the background; the page is
 usable after a few seconds and fills in as data arrives. State is cached in `data/state.json`, so restarts are
-instant.
+instant. A GitHub Actions workflow (`.github/workflows/ci.yml`) runs the tests on Node 20 and 22, builds the container
+image and starts it in demo mode, and compiles the Bicep.
 
 `npm run demo` is the quickest way to see every UI state (active incidents, impact colors, group tooltips,
 post‑incident‑review pages), because real Azure incidents are rare:
@@ -90,6 +91,9 @@ been refreshed for 15 minutes (3 × its interval), the home page shows a "hasn't
 state. Change the server intervals with `STATUS_REFRESH_MS`, `RSS_REFRESH_MS` and `HISTORY_REFRESH_MS` (see
 [Configuration](#configuration)); on Container Apps, add them to the container `env` in `infra/main.bicep`.
 
+The server builds each API response (JSON, ETag, gzip) at most once every 5 seconds and shares it between all visitors,
+so a burst of visitors during an incident costs about as much as one. That adds at most 5 seconds to the delays above.
+
 ## Why "Past Incidents" can be empty
 
 The home page lists the last 15 days, one block per day, and prints "No incidents reported" for a day without an incident.
@@ -136,7 +140,7 @@ azd show        # prints the endpoint
 | Resource | Notes |
 | --- | --- |
 | Container App | 0.25 vCPU / 0.5 GiB, **always on: min = max = 1 replica** (no cold start), HTTPS-only ingress, HTTP probes on `/healthz` |
-| Container Apps environment | Consumption workload profile, logs go to Log Analytics |
+| Container Apps environment | Consumption workload profile; console and system logs go to Log Analytics through a diagnostic setting (see [Logs](#logs)) |
 | Container Registry (Basic) | Image pulled with a user-assigned managed identity (`AcrPull`); admin user disabled, no secrets anywhere |
 | Log Analytics workspace | 30-day retention, 0.1 GB/day cap |
 
@@ -150,6 +154,41 @@ timeline starts over. To keep `state.json` across replicas, set `enablePersisten
 `infra/main.bicep` or add it to `infra/main.parameters.json`), which mounts an Azure Files share. That needs storage account
 key access and public network access; in subscriptions where Azure Policy forces them off, the mount fails with
 `mount error(13): Permission denied`.
+
+### Logs
+
+Besides its start-up lines, the server logs one line for each change it sees: an event starting, being updated or
+clearing, an RSS post appearing or leaving the feed, a new post incident review, and a refresh failing or recovering.
+Together they are a record of what Azure announced and when (kept for the workspace's 30 days), which the page itself
+does not keep across deployments. Examples:
+
+```
+event started: YG6T-SK8 [warning] "Azure Storage experiencing issues across multiple regions"
+event updated: YG6T-SK8 [warning] "Azure Storage experiencing issues across multiple regions" (last update 2026-12-14T00:07:00.000Z)
+event cleared: YG6T-SK8 [warning] "Azure Storage experiencing issues across multiple regions"
+rss post added: "Azure Front Door - Investigating" (investigating)
+post-incident review published: YG6T-SK8 "Post Incident Review (PIR) – Azure Storage – …"
+status refresh failed: Azure status page layout changed: no products found
+status refresh recovered (failing since 2026-12-14T03:10:00.000Z)
+```
+
+The environment sends these console logs and its system logs to the Log Analytics workspace with a diagnostic setting
+(`diagnosticSettings` in `infra/main.bicep`, resource-specific tables). It does not use the environment's built-in
+`log-analytics` destination, because that one authenticates with the workspace key: in a subscription where Azure Policy
+turns key authentication off (`disableLocalAuth`), it is rejected without any error and nothing is ever stored. HTTP
+request logs are left out on purpose, so they cannot use up the workspace's daily cap. Query the logs in the portal
+(Log Analytics workspace → Logs) or with `az monitor log-analytics query`:
+
+```kusto
+ContainerAppConsoleLogs
+| where Log matches regex @"\] (event |rss (post|feed)|post-incident review published|\.\.\. and \d+ more|history loaded|\w+ refresh (failed|recovered))"
+| project TimeGenerated, Log
+| order by TimeGenerated desc
+```
+
+Drop the `where` line to see everything the server printed.
+
+Without the workspace you can still read the live output: `az containerapp logs show -g <resource-group> -n <app> --tail 50`.
 
 ## Static build (GitHub Pages or any static host)
 
@@ -168,13 +207,14 @@ The browser computes bars and uptime itself from the published data, with the sa
 ```
 server.js                 entry point (live or DEMO)
 src/azure/                parsers for the status page, RSS, history API and PIR text
-src/model/                catalog, outage tracker, incidents, uptime maths, store (refresh + persistence), demo data
-src/server/               HTTP app, feeds
+src/model/                catalog, outage tracker, incidents, uptime maths, store (refresh + persistence), change log lines, demo data
+src/server/               HTTP app (with a short-lived response cache), feeds
 public/                   no-build front end (ES modules + one stylesheet)
 test/                     node:test suites and fixtures
 scripts/, src/static/     static-site build and preview
 Dockerfile, azure.yaml    container image and azd service definition
 infra/                    Bicep (Azure Verified Modules) for Azure Container Apps
+.github/                  CI workflow and Dependabot configuration
 ```
 
 ## Known limits
@@ -189,5 +229,8 @@ infra/                    Bicep (Azure Verified Modules) for Azure Container App
 - Recent PIRs are published days to weeks after an incident, so the last couple of weeks rely on live observations.
   Observations only exist from the moment the server first ran.
 - The status page parse is synchronous (~0.8 s every 5 min); API responses pause briefly during it.
+- `package.json` overrides cheerio's transitive `css-what` with `^8.1.0`, the line `npm audit` reports clean. Parsing the
+  live status page, RSS feed, history and PIRs gives identical results with it and with cheerio's own 6.x. Remove the
+  override once cheerio's own range resolves to a clean version.
 - This shows what Azure announces publicly. Issues affecting *your* subscriptions are only in
   [Azure Service Health](https://portal.azure.com/#view/Microsoft_Azure_Health/AzureHealthBrowseBlade).

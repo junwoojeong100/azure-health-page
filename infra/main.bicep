@@ -118,10 +118,23 @@ module environment 'br/public:avm/res/app/managed-environment:0.17.0' = {
     tags: tags
     zoneRedundant: false
     publicNetworkAccess: 'Enabled'
+    // The workspace has local (shared key) authentication disabled by policy, so the legacy 'log-analytics'
+    // destination is rejected and no log was ever stored. Diagnostic settings ship the logs through Azure Monitor.
     appLogsConfiguration: {
-      destination: 'log-analytics'
-      logAnalyticsWorkspaceResourceId: logAnalytics.outputs.resourceId
+      destination: 'azure-monitor'
     }
+    diagnosticSettings: [
+      {
+        name: 'to-log-analytics'
+        workspaceResourceId: logAnalytics.outputs.resourceId
+        logAnalyticsDestinationType: 'Dedicated'
+        // Not ContainerAppHTTPLogs: request logs could use up the workspace's small daily cap and cut off the console logs.
+        logCategoriesAndGroups: [
+          { category: 'ContainerAppConsoleLogs' }
+          { category: 'ContainerAppSystemLogs' }
+        ]
+      }
+    ]
     workloadProfiles: [
       {
         name: 'Consumption'

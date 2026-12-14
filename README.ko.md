@@ -24,6 +24,8 @@ npm test
 
 Node.js 20 이상이 필요합니다. 처음 시작하면 전체 인시던트 아카이브를 백그라운드에서 태깅하는 데 약 40초가 걸립니다.
 페이지는 몇 초 뒤부터 사용할 수 있고 데이터가 들어오는 대로 채워집니다. 상태는 `data/state.json`에 캐시되므로 재시작은 즉시 끝납니다.
+GitHub Actions 워크플로(`.github/workflows/ci.yml`)가 Node 20·22에서 테스트를 실행하고, 컨테이너 이미지를 빌드해 데모 모드로
+기동해 보며, Bicep이 컴파일되는지 확인합니다.
 
 실제 Azure 인시던트는 드물기 때문에, `npm run demo`가 모든 UI 상태(진행 중 인시던트, 영향도 색상, 그룹 툴팁,
 사후 검토(PIR) 페이지)를 가장 빠르게 확인하는 방법입니다.
@@ -86,6 +88,9 @@ Azure는 서비스별 가동률을 공개하지 않고, 상태 페이지는 *광
 `STATUS_REFRESH_MS`, `RSS_REFRESH_MS`, `HISTORY_REFRESH_MS`로 바꿀 수 있습니다([설정](#설정) 참고).
 Container Apps에서는 `infra/main.bicep`의 컨테이너 `env`에 추가합니다.
 
+서버는 API 응답(JSON, ETag, gzip)을 5초에 한 번만 만들어 모든 방문자에게 공유하므로, 장애 중에 방문자가 몰려도 비용은 방문자
+한 명일 때와 비슷합니다. 위의 지연에는 최대 5초가 더해질 뿐입니다.
+
 ## 'Past Incidents'가 비어 있을 수 있는 이유
 
 메인 페이지는 최근 15일을 하루씩 나누어 보여 주고, 인시던트가 없는 날에는 "No incidents reported"라고 표시합니다.
@@ -132,7 +137,7 @@ azd show        # 엔드포인트 출력
 | 리소스 | 설명 |
 | --- | --- |
 | Container App | 0.25 vCPU / 0.5 GiB, **항상 실행: 리플리카 min = max = 1**(콜드 스타트 없음), HTTPS 전용 인그레스, `/healthz` HTTP 프로브 |
-| Container Apps 환경 | Consumption 워크로드 프로필, 로그는 Log Analytics로 전송 |
+| Container Apps 환경 | Consumption 워크로드 프로필. 콘솔·시스템 로그는 진단 설정을 통해 Log Analytics로 전송([로그](#로그) 참고) |
 | Container Registry (Basic) | 사용자 할당 관리 ID(`AcrPull`)로 이미지를 가져옴. 관리자 계정 비활성화, 비밀값 없음 |
 | Log Analytics 작업 영역 | 30일 보존, 하루 0.1 GB 상한 |
 
@@ -145,6 +150,39 @@ azd show        # 엔드포인트 출력
 리플리카가 바뀌어도 `state.json`을 유지하려면 `enablePersistentState`를 `true`로 설정하세요(`infra/main.bicep`의 기본값을
 바꾸거나 `infra/main.parameters.json`에 추가). 그러면 Azure Files 공유를 마운트합니다. 스토리지 계정 키 접근과 퍼블릭 네트워크
 접근이 필요하며, Azure Policy가 이를 강제로 끄는 구독에서는 마운트가 `mount error(13): Permission denied`로 실패합니다.
+
+### 로그
+
+서버는 시작 로그 외에도, 변화를 볼 때마다 한 줄씩 기록합니다: 이벤트의 시작·갱신·종료, RSS 게시물의 등장과 피드에서 사라짐,
+새 사후 검토(PIR) 게시, 갱신 실패와 복구입니다. 이 줄들은 Azure가 언제 무엇을 발표했는지에 대한 기록으로(작업 영역의 30일
+보존), 페이지 자체는 배포를 거치면 이 기록을 유지하지 못합니다. 예:
+
+```
+event started: YG6T-SK8 [warning] "Azure Storage experiencing issues across multiple regions"
+event updated: YG6T-SK8 [warning] "Azure Storage experiencing issues across multiple regions" (last update 2026-12-14T00:07:00.000Z)
+event cleared: YG6T-SK8 [warning] "Azure Storage experiencing issues across multiple regions"
+rss post added: "Azure Front Door - Investigating" (investigating)
+post-incident review published: YG6T-SK8 "Post Incident Review (PIR) – Azure Storage – …"
+status refresh failed: Azure status page layout changed: no products found
+status refresh recovered (failing since 2026-12-14T03:10:00.000Z)
+```
+
+환경은 진단 설정(`infra/main.bicep`의 `diagnosticSettings`, 리소스별 테이블)으로 이 콘솔 로그와 시스템 로그를 Log Analytics
+작업 영역에 보냅니다. 환경 내장 `log-analytics` 대상은 쓰지 않습니다. 그 방식은 작업 영역 키로 인증하는데, Azure Policy가 키
+인증을 끄는(`disableLocalAuth`) 구독에서는 아무 오류 없이 거부되어 아무것도 저장되지 않기 때문입니다. HTTP 요청 로그는 작업
+영역의 일일 상한을 소진하지 않도록 일부러 제외했습니다. 포털(Log Analytics 작업 영역 → 로그) 또는
+`az monitor log-analytics query`로 조회합니다:
+
+```kusto
+ContainerAppConsoleLogs
+| where Log matches regex @"\] (event |rss (post|feed)|post-incident review published|\.\.\. and \d+ more|history loaded|\w+ refresh (failed|recovered))"
+| project TimeGenerated, Log
+| order by TimeGenerated desc
+```
+
+서버가 출력한 모든 줄을 보려면 `where` 줄을 빼세요.
+
+작업 영역 없이도 실시간 출력은 `az containerapp logs show -g <리소스 그룹> -n <앱> --tail 50`으로 볼 수 있습니다.
 
 ## 정적 빌드 (GitHub Pages 등 정적 호스팅)
 
@@ -163,13 +201,14 @@ npm run preview                       # dist/를 로컬에서 서비스
 ```
 server.js                 진입점 (라이브 또는 DEMO)
 src/azure/                상태 페이지, RSS, 히스토리 API, PIR 텍스트 파서
-src/model/                카탈로그, 장애 추적기, 인시던트, 가동률 계산, 스토어(갱신 + 영속화), 데모 데이터
-src/server/               HTTP 앱, 피드
+src/model/                카탈로그, 장애 추적기, 인시던트, 가동률 계산, 스토어(갱신 + 영속화), 변경 로그 줄, 데모 데이터
+src/server/               HTTP 앱(짧은 응답 캐시 포함), 피드
 public/                   빌드 없는 프런트엔드 (ES 모듈 + 스타일시트 1개)
 test/                     node:test 스위트와 픽스처
 scripts/, src/static/     정적 사이트 빌드와 미리보기
 Dockerfile, azure.yaml    컨테이너 이미지와 azd 서비스 정의
 infra/                    Azure Container Apps용 Bicep (Azure Verified Modules)
+.github/                  CI 워크플로와 Dependabot 설정
 ```
 
 ## 알려진 한계
@@ -183,5 +222,8 @@ infra/                    Azure Container Apps용 Bicep (Azure Verified Modules)
 - 최근 PIR은 사고 후 며칠에서 몇 주 뒤에 게시되므로 최근 2주 정도는 실시간 관측에 의존합니다. 관측은 서버가 처음 실행된
   시점부터만 존재합니다.
 - 상태 페이지 파싱은 동기식(5분마다 약 0.8초)이어서 그동안 API 응답이 잠시 멈춥니다.
+- `package.json`은 `overrides`로 cheerio의 전이 의존성 `css-what`을 `^8.1.0`으로 고정합니다. `npm audit`이 이 버전을 문제
+  없다고 보고하며, 실제 상태 페이지·RSS·히스토리·PIR을 파싱한 결과는 cheerio 기본 6.x와 동일했습니다. cheerio 자체의 범위가
+  문제 없는 버전으로 올라가면 이 오버라이드를 제거하세요.
 - 이 페이지는 Azure가 공개적으로 발표하는 내용을 보여 줍니다. *내* 구독에 영향을 주는 문제는
   [Azure Service Health](https://portal.azure.com/#view/Microsoft_Azure_Health/AzureHealthBrowseBlade)에만 있습니다.

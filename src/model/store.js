@@ -13,6 +13,7 @@ import {
   parseHistoryFilters,
 } from '../azure/history.js';
 import { analyzePir } from '../azure/pir.js';
+import { describeEventChanges, describeFeedChanges, describeHistoryChanges } from './audit.js';
 import { buildCatalog, flaggedCells } from './catalog.js';
 import { ObservedTracker } from './observed.js';
 import { buildIncidents, sameEvent } from './incidents.js';
@@ -114,6 +115,7 @@ export class Store {
     this.inFlight.add(name);
     try {
       await task();
+      if (this.errors[name]) this.log(`${name} refresh recovered (failing since ${new Date(this.errors[name].at).toISOString()})`);
       delete this.errors[name];
     } catch (error) {
       this.errors[name] = { at: this.now(), message: error.message };
@@ -144,7 +146,9 @@ export class Store {
       const data = parseStatusPage(await this.fetch(STATUS_PAGE_URL, { timeoutMs: 60_000 }));
       if (!data.categories.length) throw new Error('Azure status page layout changed: no products found');
       const now = this.now();
+      const before = this.state.snapshot?.data.events ?? null;
       this.state.snapshot = { fetchedAt: now, data };
+      for (const line of describeEventChanges(before, data.events)) this.log(line);
       this.#linkEvents();
       const catalog = buildCatalog({ snapshot: data, filters: this.state.filters });
       this.tracker.observe(flaggedCells(catalog), now);
@@ -158,6 +162,9 @@ export class Store {
       const now = this.now();
       const { archive } = this.state.rss;
       const current = new Set(items.map((i) => i.id));
+      const added = items.filter((item) => !archive[item.id] || archive[item.id].gone);
+      const left = Object.values(archive).filter((item) => !item.gone && !current.has(item.id));
+      for (const line of describeFeedChanges({ added, left, primed: this.state.rss.fetchedAt !== null })) this.log(line);
       for (const item of items) {
         const known = archive[item.id];
         archive[item.id] = { ...item, trackingId: known?.trackingId, code: known?.code, firstSeen: known?.firstSeen ?? now, lastSeen: now, gone: false };
@@ -188,6 +195,7 @@ export class Store {
           return old?.hash === hash ? old : { ...analyzePir(raw), hash };
         }),
       };
+      for (const line of describeHistoryChanges(new Set(previous.keys()), this.state.history.items)) this.log(line);
       this.version += 1;
       await this.save();
     }).then(() => this.refreshTags());

@@ -1,4 +1,5 @@
 import { isoDay, startOfUtcDay, DAY } from '../lib/time.js';
+import { resolveRegion } from './catalog.js';
 import { computeComponents, computeYearUptime } from './compute.js';
 import { INDICATOR, LABEL, PAGE_DESCRIPTION, RANK } from './status.js';
 
@@ -47,7 +48,7 @@ const pageStatus = (level) => ({
 /** Everything the home page needs in a single request. */
 export function buildSummary({ derived, meta, region = 'all', now }) {
   const { catalog, incidents, intervals } = derived;
-  const validRegion = region === 'all' || catalog.regionsByKey[region] ? region : 'all';
+  const validRegion = resolveRegion(catalog, region);
   const computed = computeComponents({ catalog, intervals, now, region: validRegion });
 
   const active = incidents
@@ -116,12 +117,18 @@ export function buildIncidentList({ derived }) {
   };
 }
 
+/** The year the uptime page shows for a requested one: a whole year between the first year with data and this one. */
+export function uptimeYear({ derived, year, now }) {
+  const currentYear = new Date(now).getUTCFullYear();
+  const firstYear = Math.min(currentYear, ...derived.incidents.map((i) => new Date(i.startedAt).getUTCFullYear()));
+  const selected = Math.min(Math.max(Math.trunc(Number(year)) || currentYear, firstYear), currentYear);
+  return { currentYear, firstYear, selected };
+}
+
 export function buildUptime({ derived, region = 'all', year, now }) {
   const { catalog, intervals } = derived;
-  const validRegion = region === 'all' || catalog.regionsByKey[region] ? region : 'all';
-  const firstYear = Math.min(new Date(now).getUTCFullYear(), ...derived.incidents.map((i) => new Date(i.startedAt).getUTCFullYear()));
-  const currentYear = new Date(now).getUTCFullYear();
-  const selected = Math.min(Math.max(Number(year) || currentYear, firstYear), currentYear);
+  const validRegion = resolveRegion(catalog, region);
+  const { currentYear, firstYear, selected } = uptimeYear({ derived, year, now });
   return {
     ...computeYearUptime({ catalog, intervals, now, region: validRegion, year: selected }),
     region: validRegion,
