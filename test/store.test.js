@@ -188,3 +188,47 @@ test('a status page without products is rejected as a layout change', async () =
   assert.match(store.errors.status.message, /layout changed/);
   assert.equal(store.ready, false);
 });
+
+test('the log keeps a trail of an event opening, updating and clearing, of RSS posts, and of a refresh failing and recovering', async () => {
+  const lines = [];
+  const logged = () => lines.splice(0);
+  const store = new Store({ dataDir: await tempDir(), fetch: fakeAzure().fetch, now: () => NOW, log: (line) => lines.push(line) });
+  const title = 'Azure Cosmos DB failures in East US';
+  const openEvent = (updated) => [{ title, trackingId: 'AAAA-111', label: 'Critical', body: '<p>We are investigating.</p>', updated }];
+
+  await store.refreshStatus();
+  assert.deepEqual(logged(), [], 'no event, no entry');
+
+  store.fetch = fakeAzure({ events: openEvent('10:00 UTC on 25 November 2026') }).fetch;
+  await store.refreshStatus();
+  assert.deepEqual(logged(), [`event started: AAAA-111 [critical] "${title}"`]);
+
+  store.fetch = fakeAzure({ events: openEvent('11:30 UTC on 25 November 2026') }).fetch;
+  await store.refreshStatus();
+  assert.deepEqual(logged(), [`event updated: AAAA-111 [critical] "${title}" (last update 2026-11-25T11:30:00.000Z)`]);
+
+  store.fetch = fakeAzure({ failStatus: true }).fetch;
+  await store.refreshStatus();
+  assert.deepEqual(logged(), ['status refresh failed: boom']);
+
+  store.fetch = fakeAzure().fetch;
+  await store.refreshStatus();
+  assert.deepEqual(logged(), [`event cleared: AAAA-111 [critical] "${title}"`, 'status refresh recovered (failing since 2026-11-25T12:00:00.000Z)']);
+
+  store.fetch = fakeAzure({ rss: sampleRss }).fetch;
+  await store.refreshRss();
+  assert.deepEqual(logged(), ['rss feed: 2 active post(s) at startup']);
+  await store.refreshRss();
+  assert.deepEqual(logged(), [], 'an unchanged feed is not logged again');
+
+  store.fetch = fakeAzure().fetch;
+  await store.refreshRss();
+  assert.deepEqual(logged(), ['rss post left the feed: "Azure Front Door - Investigating"', 'rss post left the feed: "RESOLVED: Azure Storage"']);
+
+  store.fetch = fakeAzure({ rss: sampleRss }).fetch;
+  await store.refreshRss();
+  assert.deepEqual(logged(), [
+    'rss post added: "Azure Front Door - Investigating" (investigating)',
+    'rss post added: "RESOLVED: Azure Storage" (resolved)',
+  ]);
+});

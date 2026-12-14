@@ -59,6 +59,9 @@ export function buildCatalog({ snapshot, filters }) {
   };
 }
 
+/** The region asked for if the catalog has it, else 'all'. Own keys only: "constructor" is not a region. */
+export const resolveRegion = (catalog, region) => (typeof region === 'string' && Object.hasOwn(catalog.regionsByKey, region) ? region : 'all');
+
 /** Current level of a product, in one region or across all of them. `null` = not offered there. */
 export function cellLevel(catalog, product, region = 'all') {
   let codes;

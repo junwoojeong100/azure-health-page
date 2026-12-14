@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import net from 'node:net';
 import { after, before, test } from 'node:test';
 import { DemoStore } from '../src/model/demo.js';
-import { startServer } from '../src/server/app.js';
+import { createApp, startServer } from '../src/server/app.js';
 
 const NOW = Date.UTC(2026, 10, 25, 12, 0);
 let server;
@@ -50,6 +51,12 @@ test('summary honours the region filter and falls back to all regions for unknow
 
   const bogus = await getJson('/api/summary?region=mars');
   assert.equal(bogus.body.region, 'all');
+
+  // Inherited property names are not regions either.
+  for (const name of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {
+    assert.equal((await getJson(`/api/summary?region=${name}`)).body.region, 'all', name);
+    assert.equal((await getJson(`/api/uptime?region=${name}`)).body.region, 'all', name);
+  }
 });
 
 test('incident list, detail and 404', async () => {
@@ -148,6 +155,69 @@ test('sets security headers and rejects non-GET methods', async () => {
   assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
   const post = await fetch(`${base}/api/summary`, { method: 'POST' });
   assert.equal(post.status, 405);
+});
+
+test('HSTS is sent only to requests that came in over HTTPS', async () => {
+  assert.equal((await fetch(`${base}/`)).headers.get('strict-transport-security'), null);
+  const proxied = await fetch(`${base}/`, { headers: { 'x-forwarded-proto': 'https' } });
+  assert.match(proxied.headers.get('strict-transport-security'), /^max-age=\d+$/);
+});
+
+test('compressible responses say they vary by encoding, with or without gzip', async () => {
+  for (const encoding of ['gzip', 'identity']) {
+    const res = await fetch(`${base}/api/incidents`, { headers: { 'accept-encoding': encoding } });
+    assert.equal(res.headers.get('vary'), 'accept-encoding', encoding);
+    assert.equal(res.headers.get('content-encoding'), encoding === 'gzip' ? 'gzip' : null);
+    await res.arrayBuffer();
+  }
+});
+
+test('a built data response is reused for the cache window, per region, and errors are never reused', async () => {
+  const demo = new DemoStore({ now: () => NOW });
+  let builds = 0;
+  const counting = {
+    get ready() {
+      return demo.ready;
+    },
+    derive: () => demo.derive(),
+    now: () => demo.now(),
+    meta: () => {
+      builds += 1;
+      return demo.meta();
+    },
+  };
+  const listen = (cacheMs) =>
+    new Promise((resolve) => {
+      const instance = createServer(createApp({ store: counting, cacheMs }));
+      instance.listen(0, '127.0.0.1', () => resolve(instance));
+    });
+  const [cached, uncached] = [await listen(60_000), await listen(0)];
+  const fetchFrom = async (instance, path) => (await fetch(`http://127.0.0.1:${instance.address().port}${path}`)).arrayBuffer();
+
+  try {
+    for (let i = 0; i < 3; i += 1) await fetchFrom(cached, '/api/summary');
+    assert.equal(builds, 1, 'three requests, one build');
+    await fetchFrom(cached, '/api/summary?region=sweden-central');
+    assert.equal(builds, 2, 'another region is its own response');
+    await fetchFrom(cached, '/api/summary?region=mars');
+    assert.equal(builds, 2, 'an unknown region is the same response as all regions');
+    for (let i = 0; i < 2; i += 1) await fetchFrom(cached, '/api/incidents/nope');
+    assert.equal(builds, 4, 'a 404 is built every time');
+
+    builds = 0;
+    await fetchFrom(cached, '/api/uptime');
+    for (const query of ['?year=', '?year=abc', '?year=2999', '?year=2026.7', '?region=mars']) await fetchFrom(cached, `/api/uptime${query}`);
+    assert.equal(builds, 1, 'a year or region that resolves to the same page is the same response');
+    await fetchFrom(cached, '/api/incidents?region=sweden-central&year=2020');
+    await fetchFrom(cached, '/api/incidents');
+    assert.equal(builds, 2, 'a route that ignores the region and the year does not keep one response per value');
+
+    builds = 0;
+    for (let i = 0; i < 3; i += 1) await fetchFrom(uncached, '/api/summary');
+    assert.equal(builds, 3, 'cacheMs: 0 turns reuse off');
+  } finally {
+    await Promise.all([cached, uncached].map((instance) => new Promise((resolve) => instance.close(resolve))));
+  }
 });
 
 test('the shell uses a <base> so nested routes load assets, and the CSP lets it through', async () => {

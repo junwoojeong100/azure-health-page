@@ -5,7 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { buildAtom, buildRss } from './feeds.js';
-import { buildCompat, buildIncidentList, buildSummary, buildUptime, incidentDetail } from '../model/summary.js';
+import { resolveRegion } from '../model/catalog.js';
+import { buildCompat, buildIncidentList, buildSummary, buildUptime, incidentDetail, uptimeYear } from '../model/summary.js';
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'public');
 
@@ -27,7 +28,15 @@ const SECURITY_HEADERS = {
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'no-referrer',
   'x-frame-options': 'DENY',
+  'permissions-policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
 };
+
+/** Only sent when the request came in over HTTPS (the Container Apps ingress sets x-forwarded-proto). */
+const HSTS = 'max-age=31536000';
+
+/** Data responses are shared for this long (the sources only change every minute or so), up to this many at once. */
+const CACHE_MS = 5_000;
+const CACHE_MAX = 300;
 
 const PAGE_ROUTES = [/^\/$/, /^\/history\/?$/, /^\/uptime\/?$/, /^\/incidents\/[^/]+\/?$/];
 
@@ -40,48 +49,66 @@ function decodeSegment(segment) {
   }
 }
 
-function send(req, res, status, body, headers = {}) {
+/** A response ready to send: body, headers and ETag computed once, the gzip form on first use. */
+function prepare(status, body, headers = {}) {
   const buffer = Buffer.isBuffer(body) ? body : Buffer.from(body);
   const out = { ...SECURITY_HEADERS, ...headers };
-  const etag = `"${createHash('sha1').update(buffer).digest('base64url').slice(0, 20)}"`;
-  if (status === 200) {
-    out.etag = etag;
-    if (req.headers['if-none-match'] === etag) {
-      res.writeHead(304, out);
-      res.end();
-      return;
-    }
-  }
-  const compressible = /^(text|application\/json|application\/(rss|atom)|image\/svg)/.test(out['content-type'] ?? '');
-  if (compressible && buffer.length > 1024 && /\bgzip\b/.test(req.headers['accept-encoding'] ?? '')) {
-    const zipped = gzipSync(buffer);
-    res.writeHead(status, { ...out, 'content-encoding': 'gzip', vary: 'accept-encoding', 'content-length': zipped.length });
-    res.end(req.method === 'HEAD' ? undefined : zipped);
+  const compressible = buffer.length > 1024 && /^(text|application\/json|application\/(rss|atom)|image\/svg)/.test(out['content-type'] ?? '');
+  if (compressible) out.vary = 'accept-encoding';
+  const etag = status === 200 ? `"${createHash('sha1').update(buffer).digest('base64url').slice(0, 20)}"` : null;
+  if (etag) out.etag = etag;
+  return { status, headers: out, buffer, etag, compressible, gzip: null };
+}
+
+function respond(req, res, prepared) {
+  const { status, buffer, etag, compressible } = prepared;
+  const headers = req.headers['x-forwarded-proto'] === 'https' ? { ...prepared.headers, 'strict-transport-security': HSTS } : prepared.headers;
+  if (etag && req.headers['if-none-match'] === etag) {
+    res.writeHead(304, headers);
+    res.end();
     return;
   }
-  res.writeHead(status, { ...out, 'content-length': buffer.length });
+  if (compressible && /\bgzip\b/.test(req.headers['accept-encoding'] ?? '')) {
+    prepared.gzip ??= gzipSync(buffer);
+    res.writeHead(status, { ...headers, 'content-encoding': 'gzip', 'content-length': prepared.gzip.length });
+    res.end(req.method === 'HEAD' ? undefined : prepared.gzip);
+    return;
+  }
+  res.writeHead(status, { ...headers, 'content-length': buffer.length });
   res.end(req.method === 'HEAD' ? undefined : buffer);
 }
 
-const sendJson = (req, res, status, data, headers = {}) =>
-  send(req, res, status, JSON.stringify(data), { 'content-type': MIME['.json'], 'cache-control': 'no-cache', ...headers });
+const send = (req, res, status, body, headers = {}) => respond(req, res, prepare(status, body, headers));
 
-async function sendFile(req, res, file) {
-  const info = await stat(file);
-  const body = await readFile(file);
-  send(req, res, 200, body, {
-    'content-type': MIME[path.extname(file)] ?? 'application/octet-stream',
-    'cache-control': 'no-cache',
-    'last-modified': info.mtime.toUTCString(),
-  });
-}
+const jsonResponse = (status, data, headers = {}) =>
+  prepare(status, JSON.stringify(data), { 'content-type': MIME['.json'], 'cache-control': 'no-cache', ...headers });
+
+const sendJson = (req, res, status, data, headers = {}) => respond(req, res, jsonResponse(status, data, headers));
 
 /**
  * HTTP handler factory. `store` provides { ready, derive(), meta(), now() }; it is injected so
- * the same app serves live data or the demo dataset.
+ * the same app serves live data or the demo dataset. `cacheMs` is how long a data response is reused.
  */
-export function createApp({ store, publicUrl } = {}) {
+export function createApp({ store, publicUrl, cacheMs = CACHE_MS } = {}) {
   const origin = (req) => publicUrl ?? `http://${req.headers.host ?? 'localhost'}`;
+  const responses = new Map();
+  const files = new Map();
+
+  /** Static files are read and compressed once; a changed mtime or size reloads them. */
+  async function sendFile(req, res, file) {
+    const info = await stat(file);
+    let entry = files.get(file);
+    if (!entry || entry.mtimeMs !== info.mtimeMs || entry.size !== info.size) {
+      const prepared = prepare(200, await readFile(file), {
+        'content-type': MIME[path.extname(file)] ?? 'application/octet-stream',
+        'cache-control': 'no-cache',
+        'last-modified': info.mtime.toUTCString(),
+      });
+      entry = { mtimeMs: info.mtimeMs, size: info.size, prepared };
+      files.set(file, entry);
+    }
+    respond(req, res, entry.prepared);
+  }
 
   async function handle(req, res) {
     let url;
@@ -122,41 +149,63 @@ export function createApp({ store, publicUrl } = {}) {
     return send(req, res, 404, 'Not found', { 'content-type': MIME['.txt'] });
   }
 
-  function handleData(req, res, url) {
+  /** The response for one data route (a 404 for an unknown one). Only 200s are reused. */
+  function dataResponse(req, url, derived, region) {
     const { pathname } = url;
-    const derived = store.derive();
     const now = store.now();
     const meta = store.meta();
-    const region = url.searchParams.get('region') ?? 'all';
 
-    if (pathname === '/api/summary') return sendJson(req, res, 200, buildSummary({ derived, meta, region, now }));
-    if (pathname === '/api/incidents') return sendJson(req, res, 200, { ...buildIncidentList({ derived }), meta });
+    if (pathname === '/api/summary') return jsonResponse(200, buildSummary({ derived, meta, region, now }));
+    if (pathname === '/api/incidents') return jsonResponse(200, { ...buildIncidentList({ derived }), meta });
     if (pathname === '/api/uptime') {
-      const uptime = buildUptime({ derived, region, year: url.searchParams.get('year'), now });
-      return sendJson(req, res, 200, { ...uptime, meta });
+      return jsonResponse(200, { ...buildUptime({ derived, region, year: url.searchParams.get('year'), now }), meta });
     }
 
     const match = pathname.match(/^\/api\/incidents\/([^/]+)$/);
     if (match) {
       const id = decodeSegment(match[1]);
       const incident = derived.incidents.find((i) => i.id === id);
-      if (!incident) return sendJson(req, res, 404, { error: 'not_found', message: `No incident ${id}` });
-      return sendJson(req, res, 200, { ...incidentDetail(incident, derived.catalog), meta });
+      if (!incident) return jsonResponse(404, { error: 'not_found', message: `No incident ${id}` });
+      return jsonResponse(200, { ...incidentDetail(incident, derived.catalog), meta });
     }
 
-    const compat = buildCompat({ derived, meta, now, origin: origin(req) });
-    if (pathname === '/api/v2/status.json') return sendJson(req, res, 200, compat.status);
-    if (pathname === '/api/v2/summary.json') return sendJson(req, res, 200, compat.summary);
-    if (pathname === '/api/v2/incidents.json') return sendJson(req, res, 200, compat.incidents);
+    const compat = { '/api/v2/status.json': 'status', '/api/v2/summary.json': 'summary', '/api/v2/incidents.json': 'incidents' }[pathname];
+    if (compat) return jsonResponse(200, buildCompat({ derived, meta, now, origin: origin(req) })[compat]);
 
     const feedArgs = { incidents: derived.incidents, origin: origin(req), now };
     if (pathname === '/history.rss') {
-      return send(req, res, 200, buildRss(feedArgs), { 'content-type': 'application/rss+xml; charset=utf-8', 'cache-control': 'no-cache' });
+      return prepare(200, buildRss(feedArgs), { 'content-type': 'application/rss+xml; charset=utf-8', 'cache-control': 'no-cache' });
     }
     if (pathname === '/history.atom') {
-      return send(req, res, 200, buildAtom(feedArgs), { 'content-type': 'application/atom+xml; charset=utf-8', 'cache-control': 'no-cache' });
+      return prepare(200, buildAtom(feedArgs), { 'content-type': 'application/atom+xml; charset=utf-8', 'cache-control': 'no-cache' });
     }
-    return sendJson(req, res, 404, { error: 'not_found', message: 'Unknown API route' });
+    return jsonResponse(404, { error: 'not_found', message: 'Unknown API route' });
+  }
+
+  /**
+   * Everyone sees the same data, and a status page is hit hardest during an incident, so a built response (JSON,
+   * ETag, gzip) is reused for a few seconds instead of being rebuilt for every request on a 0.25 vCPU replica.
+   * The key leaves out what a route ignores (only the summary and uptime read the region, only uptime the year) and
+   * uses the year as it is resolved, so the number of distinct entries stays small whatever the query string says.
+   */
+  function handleData(req, res, url) {
+    const derived = store.derive();
+    const { pathname } = url;
+    const region = resolveRegion(derived.catalog, url.searchParams.get('region'));
+    const regional = pathname === '/api/summary' || pathname === '/api/uptime';
+    const year = pathname === '/api/uptime' ? uptimeYear({ derived, year: url.searchParams.get('year'), now: store.now() }).selected : '';
+    const key = `${origin(req)}|${pathname}|${regional ? region : ''}|${year}`;
+
+    const hit = responses.get(key);
+    if (hit && Date.now() - hit.at < cacheMs) return respond(req, res, hit.prepared);
+
+    const prepared = dataResponse(req, url, derived, region);
+    if (cacheMs > 0 && prepared.status === 200) {
+      responses.delete(key);
+      responses.set(key, { at: Date.now(), prepared });
+      if (responses.size > CACHE_MAX) responses.delete(responses.keys().next().value);
+    }
+    return respond(req, res, prepared);
   }
 
   return (req, res) => {
