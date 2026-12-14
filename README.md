@@ -153,7 +153,10 @@ Keep it at **one replica**: the outage tracker writes a single state file.
 timeline starts over. To keep `state.json` across replicas, set `enablePersistentState` to `true` (change the default in
 `infra/main.bicep` or add it to `infra/main.parameters.json`), which mounts an Azure Files share. That needs storage account
 key access and public network access; in subscriptions where Azure Policy forces them off, the mount fails with
-`mount error(13): Permission denied`.
+`mount error(13): Permission denied`. A failed attempt leaves its storage account and the environment's `state` storage
+entry behind, and they are not in the template while `enablePersistentState` is `false`, so `azd provision` keeps them.
+Remove them by hand, the environment entry first: `az containerapp env storage remove -g <resource-group> -n <environment>
+--storage-name state --yes`, then `az storage account delete -g <resource-group> -n <storage-account> --yes`.
 
 ### Logs
 
@@ -189,6 +192,8 @@ ContainerAppConsoleLogs
 Drop the `where` line to see everything the server printed.
 
 Without the workspace you can still read the live output: `az containerapp logs show -g <resource-group> -n <app> --tail 50`.
+A line reaches the workspace about five minutes after it is written, and the first lines after the diagnostic setting is
+created can take 10 to 15 minutes, so an empty table right after a change does not mean logging is broken.
 
 ## Static build (GitHub Pages or any static host)
 
