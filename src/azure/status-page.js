@@ -1,6 +1,6 @@
 import * as cheerio from 'cheerio';
-import { collapse, slugify } from '../lib/text.js';
-import { sanitizeHtml } from '../lib/sanitize.js';
+import { collapse, slugify, truncate } from '../lib/text.js';
+import { htmlToText, sanitizeHtml } from '../lib/sanitize.js';
 
 export const STATUS_PAGE_URL = 'https://azure.status.microsoft/en-us/status/';
 
@@ -24,12 +24,12 @@ const hasClass = (el, name) => (el.attribs?.class ?? '').split(/\s+/).includes(n
 
 /**
  * Parse the main Azure status page: every zone table (products x regions), plus any
- * widespread events listed in the "Current Impact" tab.
+ * widespread events Azure lists above the tables.
  *
  * Returns:
  *  - zones: [{ id, name, regions: [{ key, name }] }]  (non-regional columns excluded)
  *  - categories: [{ name, products: [{ name, cells: { [regionKey]: 'g'|'i'|'w'|'c'|'n' } }] }]
- *  - events: [{ text, html }]
+ *  - events: [{ trackingId, code, title, text, html, updatedAt }]  (see parseCurrentEvents)
  */
 export function parseStatusPage(html) {
   // The page is ~7 MB, mostly inline SVG icons; strip them and use the fast htmlparser2 mode
@@ -100,23 +100,83 @@ export function parseStatusPage(html) {
   };
 }
 
+const EVENT_BG_CODE = { 'bg-red': 'c', 'bg-yellow': 'w', 'bg-blue': 'i' };
+const LAST_UPDATED = /^this message was last updated at\s+(\d{1,2}):(\d{2})\s+UTC\s+on\s+(\d{1,2}\s+[a-z]+\s+\d{4})/i;
+
+/** "This message was last updated at 00:07 UTC on 14 December 2026" -> epoch ms, or null if it is not that sentence. */
+export function parseLastUpdated(text) {
+  const match = collapse(text).match(LAST_UPDATED);
+  const ms = match ? Date.parse(`${match[3]} ${match[1].padStart(2, '0')}:${match[2]} UTC`) : Number.NaN;
+  return Number.isNaN(ms) ? null : ms;
+}
+
+/** Severity of an event block: the icon's label (Information/Warning/Critical), else its background colour. */
+function eventCode(root, block) {
+  const code = cellCode(root.find('[data-label]').first().attr('data-label'));
+  if (code === 'i' || code === 'w' || code === 'c') return code;
+  const background = Object.keys(EVENT_BG_CODE).find((name) => hasClass(block, name));
+  return background ? EVENT_BG_CODE[background] : 'w';
+}
+
+/** One event block (or, as a fallback, the whole events container) -> event, or null when it has no content. */
+function readEvent($, block) {
+  const root = $(block);
+  const content = root.find('.incident-paragraph-alignment').first();
+  const body = (content.length ? content : root).clone();
+  body.find('meta, .incident-semibold, .incident-icon-alignment, .hide-text').remove();
+
+  let updatedAt = null;
+  body.find('p').each((_, p) => {
+    const text = collapse($(p).text());
+    const stamp = parseLastUpdated(text);
+    if (stamp !== null) updatedAt = stamp;
+    // Azure nests <p> inside <p>; parsing leaves empty paragraphs behind.
+    if (stamp !== null || !text) $(p).remove();
+  });
+
+  const html = sanitizeHtml(body.html() ?? '');
+  const text = htmlToText(html);
+  const title = collapse(root.find('.incident-semibold').first().text()) || truncate(text.split(/(?<=[.!?])\s/)[0], 140);
+  if (!title && !text) return null;
+
+  return {
+    trackingId: collapse(root.find('meta[name="Tracking ID"]').first().attr('content')),
+    code: eventCode(root, block),
+    title,
+    text,
+    html,
+    updatedAt,
+  };
+}
+
+/**
+ * Widespread events, one `.incidents` block each above the tables:
+ *
+ *   <div class="row incidents incidents-alignment bg-yellow">
+ *     <p class="text-semibold"><span class="icon status-icon" data-label="Warning"></span>…</p>
+ *     <div class="col-11 incident-paragraph-alignment">
+ *       <meta name="Tracking ID" content="YG6T-SK8" />
+ *       <p class="incident-semibold">Azure Storage experiencing issues across multiple regions</p>
+ *       <p><p><strong>What happened</strong></p>…</p>
+ *       <p>This message was last updated at 00:07 UTC on 14 December 2026</p>
+ *
+ * The "Current Impact" tab beside them is a products x regions matrix of the affected services (the same cells as
+ * the zone tables), not a list of events, so its rows must not be read as events.
+ */
 function parseCurrentEvents($) {
   const events = [];
   const seen = new Set();
-  const push = (text, html) => {
-    if (!text || /no active events/i.test(text) || seen.has(text)) return;
-    seen.add(text);
-    events.push({ text, html });
+  const add = (block) => {
+    const event = readEvent($, block);
+    if (!event || /no active events/i.test(event.text)) return;
+    const key = event.trackingId || event.title || event.text;
+    if (seen.has(key)) return;
+    seen.add(key);
+    events.push(event);
   };
 
-  // Rows under "Current Impact": one per event, possibly split across several cells.
-  $('table[data-zone-name="current-impact"] tbody tr').each((_, tr) => {
-    const cells = $(tr).children('td, th').toArray();
-    const text = cells.map((c) => collapse($(c).text())).filter(Boolean).join(' — ');
-    push(text, cells.map((c) => `<p>${sanitizeHtml($(c).html() ?? '')}</p>`).join(''));
-  });
-  $('.incidents-alignment .col-12').each((_, el) => {
-    push(collapse($(el).text()), sanitizeHtml($(el).html() ?? ''));
-  });
+  $('.incidents').each((_, block) => add(block));
+  // Unfamiliar markup: keep the container's text as one event rather than silently showing nothing.
+  if (!events.length) $('.incidents-alignment > .col-12').each((_, container) => add(container));
   return events;
 }

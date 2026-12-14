@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -68,6 +68,45 @@ test('state is persisted and restored', async () => {
   assert.equal(second.ready, true, 'serves the saved snapshot immediately');
   assert.equal(second.state.history.items.length, 2);
   assert.ok(second.derive().incidents.length >= 2);
+});
+
+test('saves started at the same time all succeed and leave one valid state file', async () => {
+  const dataDir = await tempDir();
+  const store = new Store({ dataDir, now: () => NOW });
+  const results = await Promise.allSettled(Array.from({ length: 20 }, () => store.save()));
+  assert.deepEqual(results.filter((r) => r.status === 'rejected').map((r) => r.reason.message), []);
+  assert.deepEqual(await readdir(dataDir), ['state.json'], 'no temp files left behind');
+  assert.equal(JSON.parse(await readFile(path.join(dataDir, 'state.json'), 'utf8')).version, 1);
+});
+
+test('an active event listed on the status page and in the RSS feed shows once, as an active incident', async () => {
+  const title = 'Azure Storage experiencing issues across multiple regions';
+  const rss = `<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0"><channel><title>Azure Status</title>
+  <item>
+    <guid isPermaLink="false">azure-storage-experiencing-issues-across-multiple-regions</guid>
+    <title>${title}</title>
+    <pubDate>Wed, 25 Nov 2026 10:00:00 Z</pubDate>
+    <description>&lt;p&gt;&lt;strong&gt;What happened&lt;/strong&gt;&lt;/p&gt;&lt;p&gt;We identified an issue affecting Azure Storage. We confirmed that recovered servers remain healthy.&lt;/p&gt;</description>
+  </item>
+</channel></rss>`;
+  const events = [
+    {
+      title,
+      trackingId: 'YG6T-SK8',
+      body: '<p><strong>What happened</strong></p><p>We identified an issue affecting Azure Storage. We confirmed that recovered servers remain healthy.</p>',
+      updated: '11:30 UTC on 25 November 2026',
+    },
+  ];
+  const store = new Store({ dataDir: await tempDir(), fetch: fakeAzure({ rss, events }).fetch, now: () => NOW });
+  await store.refreshStatus();
+  await store.refreshRss();
+  await store.refreshHistory();
+
+  const summary = buildSummary({ derived: store.derive(), meta: store.meta(), region: 'all', now: NOW });
+  assert.deepEqual(summary.active.map((i) => [i.title, i.status, i.impact]), [[title, 'identified', 'partial_outage']]);
+  assert.equal(summary.active[0].updates[0].at, Date.UTC(2026, 10, 25, 11, 30), 'timestamp of the latest post, from the status page');
+  assert.ok(!summary.past.some((day) => day.incidents.some((i) => i.title === title)), 'not listed as resolved');
 });
 
 test('a live warning plus an official RSS post shows up as an active incident on the summary', async () => {

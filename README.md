@@ -51,7 +51,7 @@ All of it is public and fetched server‑side (the browser never talks to Azure)
 
 | Source | Used for | Refresh |
 | --- | --- | --- |
-| `azure.status.microsoft/en-us/status/` (the ~7 MB products × regions table) | Current status of 243 services in every region, and any event listed under *Current Impact* | 5 min |
+| `azure.status.microsoft/en-us/status/` (the ~7 MB products × regions table) | Current status of every service in every region, and any active event posted above the tables (title, tracking ID, severity, text) | 5 min |
 | `rssfeed.azure.status.microsoft/en-us/status/feed/` | Official posts for active events | 1 min |
 | `azure.status.microsoft/en-us/status/history/` and its history API | Post incident reviews (PIRs), with the products and regions Azure files each under | 6 h |
 
@@ -79,7 +79,7 @@ The server polls Azure in the background, and the browser polls the server.
 
 | Step | Interval |
 | --- | --- |
-| Server → Azure status page (current status of every service and region, events under *Current Impact*) | 5 min |
+| Server → Azure status page (current status of every service and region, active events) | 5 min |
 | Server → Azure RSS feed (official posts for active events) | 1 min |
 | Server → Azure incident history (post incident reviews) | 6 h |
 | Browser → server, home page | 60 s (5 s while the server is warming up) |
@@ -178,9 +178,11 @@ infra/                    Bicep (Azure Verified Modules) for Azure Container App
 
 ## Known limits
 
-- No Azure incident was active while this was built, so the markup of an *active* event (status page *Current
-  Impact* rows and RSS items) is handled defensively but could not be checked against a live example. Observed
-  status cells still drive the banner and bars if event parsing finds nothing.
+- Active events were checked against one live example only (Azure Storage, 13–14 December 2026). The status page lists
+  each event in a block above the tables; its *Current Impact* tab is just a products × regions matrix of the affected
+  services (the same cells as the zone tables), so it is not read as a list of events. A post counts as resolved only when
+  its title or opening line says so, or when it drops out of the RSS feed. If event parsing finds nothing, observed
+  status cells still drive the banner and bars.
 - Recent PIRs are published days to weeks after an incident, so the last couple of weeks rely on live observations.
   Observations only exist from the moment the server first ran.
 - The status page parse is synchronous (~0.8 s every 5 min); API responses pause briefly during it.

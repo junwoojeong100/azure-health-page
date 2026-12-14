@@ -28,18 +28,51 @@ const headerCell = (name) => {
   return `<th><span>${m ? `<span class="superscript">${m[1]}</span>${m[2]}` : name}</span></th>`;
 };
 
+const EVENT_BACKGROUND = { Information: 'bg-blue', Warning: 'bg-yellow', Critical: 'bg-red' };
+
+/** An active event as azure.status.microsoft renders it above the tables, nested <p> and all. */
+const eventBlock = ({ title, trackingId = 'ABCD-123', label = 'Warning', body = '', updated }) => `
+        <div class="row incidents incidents-alignment ${EVENT_BACKGROUND[label]}">
+            <div class="row">
+                <div class="incident-icon-alignment">
+                    <p class="text-semibold">
+                            <span class="icon status-icon " data-label="${label}"></span>
+    <span class="hide-text">${label}</span>
+
+                    </p>
+                </div>
+                <div class="col-11 incident-paragraph-alignment">
+                    <meta name="Tracking ID" content="${trackingId}" />
+                    <p class="incident-semibold">
+                        ${title}
+                    </p>
+                        <p>
+                            ${body}
+                        </p>
+                    ${updated ? `<p>\n                            This message was last updated at ${updated}\n                        </p>` : ''}
+                </div>
+            </div>
+        </div>`;
+
+const IMPACT_REGIONS = ['East US', 'West US 3', 'West Europe'];
+
+/** While an event is active, the Current Impact tab is a products x regions matrix of the affected services. */
+const impactMatrix = (products) => `<thead><tr class="status-table-head"><th><span>Products and services</span></th>${IMPACT_REGIONS.map(headerCell).join('')}</tr></thead>
+          <tbody>${products.map((name) => `<tr class=""><td>\n  <span>${name}</span>\n</td>${IMPACT_REGIONS.map(() => cell('Warning')).join('')}</tr>`).join('\n')}</tbody>`;
+
 /**
  * @param overrides { [zoneId]: { [productName]: { [regionKey|'non-regional']: label } } }
- * @param event inner html of a Current Impact row (omit for "no active events")
+ * @param events active events: [{ title, body, label, trackingId, updated }] (none = "no active events")
+ * @param impacted products listed in the Current Impact matrix while an event is active
  */
-export function statusPageHtml({ overrides = {}, event } = {}) {
+export function statusPageHtml({ overrides = {}, events = [], impacted = ['Virtual Machines', 'Azure Cosmos DB'] } = {}) {
   const tabs = ['current-impact', 'americas', 'europe']
     .map((id) => `<li role="presentation" class="zone" data-zone-name="${id}"><a role="tab" href="#">${{ 'current-impact': 'Current Impact', americas: 'Americas', europe: 'Europe' }[id]}</a></li>`)
     .join('');
 
-  const current = event
-    ? `<tr class="current-incident"><td class="bg-red">${event}</td></tr>`
-    : `<tr class="current-incident"><td class="bg-green"><span>There are currently no active events. Use <a href="https://portal.azure.com/">Azure Service Health</a> to view other issues that may be impacting your services.</span></td></tr>`;
+  const current = events.length
+    ? impactMatrix(impacted)
+    : `<thead></thead><tbody><tr class="current-incident"><td class="bg-green"><span>There are currently no active events. Use <a href="https://portal.azure.com/">Azure Service Health</a> to view other issues that may be impacting your services.</span></td></tr></tbody>`;
 
   const tables = Object.entries(REGIONS)
     .map(([zone, regions]) => {
@@ -67,12 +100,12 @@ export function statusPageHtml({ overrides = {}, event } = {}) {
     .join('\n');
 
   return `<!doctype html><html><body><main>
-    <div class="row incidents-alignment"><div class="col-12"></div></div>
+    <div class="row incidents-alignment"><div class="col-12">${events.map(eventBlock).join('')}</div></div>
     <div id="status-content" class="row table-alignment"><div class="col-12">
       <div class="zones-tabs"><ul class="nav nav-tabs" role="tablist">${tabs}</ul></div>
       <div class="status-table-container">
         <table data-zone-name="current-impact" class="table status-table table-bordered table-striped region-status-table">
-          <thead></thead><tbody>${current}</tbody>
+          ${current}
         </table>
         ${tables}
       </div>
@@ -140,18 +173,18 @@ function historyPage(ids) {
 }
 
 /**
- * A `fetch` replacement for Store: the status page (with a Warning on Virtual Machines in East US),
- * the given RSS feed, and a history API with two PIRs where only AAAA-111 is tagged
+ * A `fetch` replacement for Store: the status page (with a Warning on Virtual Machines in East US, plus the
+ * given active `events`), the given RSS feed, and a history API with two PIRs where only AAAA-111 is tagged
  * (product virtual-machines, region us-east).
  */
-export function fakeAzure({ failStatus = false, rss = emptyRss } = {}) {
+export function fakeAzure({ failStatus = false, rss = emptyRss, events = [] } = {}) {
   const calls = [];
   const fetch = async (url) => {
     calls.push(url);
     if (url === HISTORY_PAGE_URL) return filtersHtml;
     if (url === STATUS_PAGE_URL) {
       if (failStatus) throw new Error('boom');
-      return statusPageHtml({ overrides: { americas: { 'Virtual Machines': { 'east-us': 'Warning' } } } });
+      return statusPageHtml({ events, overrides: { americas: { 'Virtual Machines': { 'east-us': 'Warning' } } } });
     }
     if (url === RSS_URL) return rss;
     const params = new URL(url).searchParams;

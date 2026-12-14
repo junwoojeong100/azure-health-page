@@ -1,8 +1,9 @@
-import { collapse, normalizeName } from '../lib/text.js';
+import { collapse, normalizeName, truncate } from '../lib/text.js';
 import { isoDay } from '../lib/time.js';
 import { classifyImpact } from '../azure/pir.js';
+import { inferStatus } from '../azure/rss.js';
 import { clusterIntervals } from './observed.js';
-import { worst } from './status.js';
+import { LEVEL_FROM_CELL, worst } from './status.js';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -128,24 +129,44 @@ function observedIncidents(events, catalog, now) {
   });
 }
 
-function officialIncidents(rssItems, now) {
+const headline = (text) => truncate(String(text ?? '').split(/(?<=[.!?])\s/)[0], 140);
+
+/** Headings such as "What happened" are no summary; use the first line that reads like a sentence. */
+function leadLine(text) {
+  const lines = String(text ?? '').split('\n').filter(Boolean);
+  return lines.find((line) => line.length > 40 || /[.!?]$/.test(line)) ?? lines[0] ?? '';
+}
+
+/** Impact of an event listed on the status page: its Information / Warning / Critical icon. */
+const eventImpact = (event) => LEVEL_FROM_CELL[event.code] ?? 'partial_outage';
+
+/** One event seen on both the status page and in the RSS feed: same title, else the same opening text. */
+function sameEvent(event, item) {
+  const title = normalizeName(event.title);
+  if (title && title === normalizeName(item.title)) return true;
+  const opening = normalizeName(event.text).slice(0, 60);
+  return opening.length >= 40 && normalizeName(item.text).includes(opening);
+}
+
+function officialIncidents(rssItems, pageEvents, now) {
   return rssItems.map((item) => {
+    const event = pageEvents.find((e) => sameEvent(e, item));
     const resolved = item.status === 'resolved' || item.gone;
     const at = item.publishedAt ?? item.firstSeen ?? now;
     return {
       id: item.id,
       source: 'azure',
       title: collapse(item.title) || 'Azure status update',
-      impact: 'partial_outage',
+      impact: event ? eventImpact(event) : 'partial_outage',
       status: item.gone && item.status !== 'resolved' ? 'resolved' : item.status,
       date: isoDay(at),
       startedAt: at,
       resolvedAt: resolved ? item.lastSeen ?? at : null,
       products: [],
       regions: [],
-      summary: item.text.split('\n')[0] ?? '',
+      summary: leadLine(item.text),
       sections: [],
-      updates: [{ status: item.status, body: item.html || item.text, html: true, at }],
+      updates: [{ status: item.status, body: item.html || item.text, html: true, at: event?.updatedAt ?? at }],
     };
   });
 }
@@ -153,22 +174,28 @@ function officialIncidents(rssItems, now) {
 /** Active events shown on the status page that the RSS feed does not describe. */
 function pageEventIncidents(events, rssItems, now) {
   return events
-    .filter((e) => !rssItems.some((r) => r.text.includes(e.text.slice(0, 60))))
-    .map((e) => ({
-      id: `az-page-${normalizeName(e.text).slice(0, 12)}`,
-      source: 'azure',
-      title: collapse(e.text).split(/(?<=[.!?])\s/)[0].slice(0, 140),
-      impact: 'partial_outage',
-      status: 'investigating',
-      date: isoDay(now),
-      startedAt: now,
-      resolvedAt: null,
-      products: [],
-      regions: [],
-      summary: e.text.slice(0, 300),
-      sections: [],
-      updates: [{ status: 'investigating', body: e.html || e.text, html: true, at: now }],
-    }));
+    .filter((e) => !rssItems.some((r) => sameEvent(e, r)))
+    .map((e) => {
+      const title = e.title || headline(e.text);
+      const status = inferStatus(e.text, title);
+      // The page only says when the post was last updated; unlike `now`, that stays put between polls.
+      const at = e.updatedAt ?? now;
+      return {
+        id: `az-page-${normalizeName(e.trackingId || title).slice(0, 24)}`,
+        source: 'azure',
+        title,
+        impact: eventImpact(e),
+        status,
+        date: isoDay(at),
+        startedAt: at,
+        resolvedAt: status === 'resolved' ? at : null,
+        products: [],
+        regions: [],
+        summary: leadLine(e.text) || title,
+        sections: [],
+        updates: [{ status, body: e.html || e.text, html: true, at }],
+      };
+    });
 }
 
 const overlaps = (a, b, now) => a.startedAt <= (b.resolvedAt ?? now) && b.startedAt <= (a.resolvedAt ?? now);
@@ -183,7 +210,7 @@ const overlaps = (a, b, now) => a.startedAt <= (b.resolvedAt ?? now) && b.starte
  */
 export function buildIncidents({ catalog, pirs, tags = {}, observedIntervals = [], rssItems = [], pageEvents = [], now }) {
   const pirList = pirs.map((p) => pirIncident(p, catalog, tags));
-  const official = [...officialIncidents(rssItems, now), ...pageEventIncidents(pageEvents, rssItems, now)];
+  const official = [...officialIncidents(rssItems, pageEvents, now), ...pageEventIncidents(pageEvents, rssItems, now)];
   const observedAll = observedIncidents(clusterIntervals(observedIntervals, now), catalog, now);
 
   // An observed event is redundant once a PIR or an official post covers the same time window.

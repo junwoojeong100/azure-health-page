@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { analyzePir } from '../src/azure/pir.js';
-import { parseRss } from '../src/azure/rss.js';
+import { parseRss, inferStatus } from '../src/azure/rss.js';
 import { buildCatalog } from '../src/model/catalog.js';
 import { buildIncidents } from '../src/model/incidents.js';
 import { MINUTE } from '../src/lib/time.js';
@@ -130,15 +130,64 @@ test('RSS items become official incidents; unresolved ones are active', () => {
   assert.ok(!active[0].updates[0].body.includes('script'), 'description html is sanitised');
 });
 
-test('official events on the status page without RSS items still show up', () => {
+test('official events on the status page without RSS items still show up, titled and timed by the event', () => {
+  const updatedAt = Date.UTC(2026, 10, 25, 11, 40);
   const { incidents } = buildIncidents({
     catalog,
     pirs: [],
-    pageEvents: [{ text: 'Investigating connectivity issues in West Europe. Next update in 30 minutes.', html: '<p>Investigating connectivity issues in West Europe.</p>' }],
+    pageEvents: [
+      {
+        trackingId: 'ABCD-123',
+        code: 'c',
+        title: 'Investigating connectivity issues in West Europe',
+        text: 'What happened\nCustomers in West Europe cannot connect to some services.',
+        html: '<p><strong>What happened</strong></p><p>Customers in West Europe cannot connect to some services.</p>',
+        updatedAt,
+      },
+    ],
     now: NOW,
   });
   assert.equal(incidents.length, 1);
-  assert.equal(incidents[0].status, 'investigating');
+  const [incident] = incidents;
+  assert.equal(incident.title, 'Investigating connectivity issues in West Europe');
+  assert.equal(incident.status, 'investigating');
+  assert.equal(incident.impact, 'major_outage', 'taken from the Critical icon');
+  assert.equal(incident.startedAt, updatedAt, 'stable between polls, not "now"');
+  assert.equal(incident.summary, 'Customers in West Europe cannot connect to some services.', 'skips the "What happened" heading');
+  assert.equal(incident.updates[0].at, updatedAt);
+});
+
+test('an event on the status page and in the RSS feed is one incident, with the page severity and update time', () => {
+  const rssItems = parseRss(sampleRss).items.map((i) => ({ ...i, firstSeen: NOW, lastSeen: NOW, gone: false }));
+  const updatedAt = Date.UTC(2026, 10, 25, 11, 55);
+  const { incidents } = buildIncidents({
+    catalog,
+    pirs: [],
+    rssItems,
+    pageEvents: [{ trackingId: 'ABCD-123', code: 'c', title: 'Azure Front Door - Investigating', text: 'x', html: '<p>x</p>', updatedAt }],
+    now: NOW,
+  });
+  const active = incidents.filter((i) => i.status !== 'resolved');
+  assert.equal(active.length, 1, 'no second, page-only copy');
+  assert.equal(active[0].id, rssItems[0].id);
+  assert.equal(active[0].impact, 'major_outage');
+  assert.equal(active[0].startedAt, rssItems[0].publishedAt, 'the RSS publish time stays the start');
+  assert.equal(active[0].updates[0].at, updatedAt);
+});
+
+test('the same event is matched by its opening text when the titles differ', () => {
+  const opening = 'Starting at approximately 17:30 UTC on 13 December 2026 we identified an issue affecting Azure Storage.';
+  const rssItems = [
+    { id: 'az-1', guid: 'g', title: 'Storage incident', text: `What happened\n${opening} More.`, html: '', status: 'investigating', publishedAt: NOW, firstSeen: NOW, lastSeen: NOW, gone: false },
+  ];
+  const { incidents } = buildIncidents({
+    catalog,
+    pirs: [],
+    rssItems,
+    pageEvents: [{ title: 'Azure Storage experiencing issues', text: `What happened ${opening}`, html: '', code: 'w', updatedAt: null }],
+    now: NOW,
+  });
+  assert.deepEqual(incidents.map((i) => i.id), ['az-1']);
 });
 
 test('RSS parser copes with an empty feed and the feed’s unusual date format', () => {
@@ -147,4 +196,19 @@ test('RSS parser copes with an empty feed and the feed’s unusual date format',
   assert.equal(first.publishedAt, Date.UTC(2026, 10, 25, 1, 30));
   assert.equal(first.status, 'investigating');
   assert.equal(parseRss(sampleRss).items[1].status, 'resolved');
+});
+
+test('a long update about an ongoing incident is not "resolved" just because it mentions recovered servers', () => {
+  const ongoing = [
+    'What happened',
+    'We identified an issue affecting Azure Storage across multiple regions.',
+    'Mitigation and recovery',
+    'We validated a recovery procedure and confirmed that recovered servers remain healthy. The issue is not yet resolved; we will keep monitoring.',
+  ].join('\n');
+  assert.equal(inferStatus(ongoing, 'Azure Storage experiencing issues across multiple regions'), 'monitoring');
+
+  assert.equal(inferStatus('The issue has been resolved.', 'Azure Storage'), 'resolved');
+  assert.equal(inferStatus('Details follow.', 'Azure Storage - Resolved'), 'resolved');
+  assert.equal(inferStatus('This incident is now mitigated.\nMore detail.', 'Azure Storage'), 'resolved');
+  assert.equal(inferStatus('We will update you once the issue is fully resolved.', 'Azure Storage'), 'investigating');
 });
