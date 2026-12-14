@@ -178,11 +178,13 @@ infra/                    Bicep (Azure Verified Modules) for Azure Container App
 
 ## Known limits
 
-- Active events were checked against one live example only (Azure Storage, 13–14 December 2026). The status page lists
-  each event in a block above the tables; its *Current Impact* tab is just a products × regions matrix of the affected
-  services (the same cells as the zone tables), so it is not read as a list of events. A post counts as resolved only when
-  its title or opening line says so, or when it drops out of the RSS feed. If event parsing finds nothing, observed
-  status cells still drive the banner and bars.
+- Active events were checked against three real examples: Azure Storage (Warning, 13–14 December 2026) and Wayback
+  Machine captures of the status page from 10 January 2026 (Critical) and 7–8 February 2026 (Information). The page
+  lists each event in a block above the tables. While one is active, its *Current Impact* tab is a products × regions
+  matrix of the affected services, and every zone table repeats those services in an *Impacted services* block, so
+  neither is read as events or as extra products. A post counts as resolved only when its title or opening line says
+  so, or when it drops out of the RSS feed. If event parsing finds nothing, observed status cells still drive the
+  banner and bars.
 - Recent PIRs are published days to weeks after an incident, so the last couple of weeks rely on live observations.
   Observations only exist from the moment the server first ran.
 - The status page parse is synchronous (~0.8 s every 5 min); API responses pause briefly during it.

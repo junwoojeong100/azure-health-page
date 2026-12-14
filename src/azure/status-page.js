@@ -65,25 +65,38 @@ export function parseStatusPage(html) {
       regions: regions.filter((r) => !/non-regional/.test(r.key)),
     });
 
+    // While an event is active, Azure lists the affected products a second time in an "Impacted services" block
+    // (tr.status-incident) before the first category. Those rows repeat ones listed under their category, so
+    // they are dropped; reading them as a category produced a bogus "Other" group of duplicates.
+    const rows = [];
     let category = 'Other';
+    let impacted = false;
     for (const tr of $(table).find('tbody tr').toArray()) {
+      if (hasClass(tr, 'status-incident')) {
+        impacted = true;
+        continue;
+      }
       if (hasClass(tr, 'status-category')) {
         category = cleanName($(tr).text());
+        impacted = false;
         continue;
       }
       const cols = childTags(tr).filter((c) => c.name === 'td');
       const statusCells = cols.filter((td) => hasClass(td, 'status-cell'));
-      if (!statusCells.length) continue;
+      const name = statusCells.length ? cleanName($(cols[0]).text()) : '';
+      if (name) rows.push({ category, name, statusCells, impacted });
+    }
 
-      const name = cleanName($(cols[0]).text());
-      if (!name) continue;
+    const listed = new Set(rows.filter((row) => !row.impacted).map((row) => row.name));
+    for (const row of rows) {
+      if (row.impacted && listed.has(row.name)) continue;
 
-      if (!categories.has(category)) categories.set(category, new Map());
-      const products = categories.get(category);
-      if (!products.has(name)) products.set(name, { name, cells: {} });
-      const { cells } = products.get(name);
+      if (!categories.has(row.category)) categories.set(row.category, new Map());
+      const products = categories.get(row.category);
+      if (!products.has(row.name)) products.set(row.name, { name: row.name, cells: {} });
+      const { cells } = products.get(row.name);
 
-      statusCells.forEach((td, index) => {
+      row.statusCells.forEach((td, index) => {
         const region = regions[index];
         if (!region) return;
         const icon = childTags(td).find((c) => c.attribs?.['data-label']);

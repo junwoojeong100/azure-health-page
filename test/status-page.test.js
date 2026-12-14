@@ -89,6 +89,29 @@ test('the Current Impact matrix of affected services is not read as events', () 
   assert.deepEqual(events.map((e) => e.title), ['Azure Storage experiencing issues across multiple regions']);
 });
 
+test('the "Impacted services" block shown during an event does not create an "Other" category of duplicates', () => {
+  const page = parseStatusPage(statusPageHtml({ events: [STORAGE_EVENT] }));
+  assert.deepEqual(
+    page.categories.map((c) => [c.name, c.products.map((p) => p.name)]),
+    [
+      ['Compute', ['Virtual Machines', 'Azure Kubernetes Service (AKS)']],
+      ['Databases', ['Azure Cosmos DB']],
+    ],
+  );
+  assert.equal(page.categories[0].products[0].cells['east-us'], 'g', 'the row under its category is the one that counts');
+});
+
+test('a product that is only in the "Impacted services" block is kept rather than lost', () => {
+  const cells = '<td class="status-cell"><span class="icon status-icon" data-label="Warning"></span></td>'.repeat(3);
+  const html = statusPageHtml().replace(
+    '<tbody><tr class="status-category">',
+    `<tbody><tr class="status-incident"><td colspan="4">Impacted services</td></tr><tr><td><span>Brand New Service</span></td>${cells}</tr><tr class="status-category">`,
+  );
+  const page = parseStatusPage(html);
+  assert.deepEqual(page.categories.map((c) => c.name), ['Other', 'Compute', 'Databases']);
+  assert.deepEqual(page.categories[0].products.map((p) => [p.name, p.cells['east-us']]), [['Brand New Service', 'w']]);
+});
+
 test('each event block is its own event, with the severity of its icon', () => {
   const { events } = parseStatusPage(
     statusPageHtml({
