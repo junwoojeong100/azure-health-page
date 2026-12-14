@@ -15,7 +15,7 @@ import {
 import { analyzePir } from '../azure/pir.js';
 import { buildCatalog, flaggedCells } from './catalog.js';
 import { ObservedTracker } from './observed.js';
-import { buildIncidents } from './incidents.js';
+import { buildIncidents, sameEvent } from './incidents.js';
 
 const STATE_VERSION = 1;
 const RSS_KEEP = 120 * DAY;
@@ -124,12 +124,28 @@ export class Store {
     }
   }
 
+  /**
+   * The RSS post for an event has neither its Tracking ID nor its severity; the status page does. Keep both on the
+   * archived post while the event is listed, so they survive after it is gone (a PIR later carries the same id).
+   */
+  #linkEvents() {
+    const events = this.state.snapshot?.data.events ?? [];
+    for (const item of Object.values(this.state.rss.archive)) {
+      if (item.gone) continue;
+      const event = events.find((e) => sameEvent(e, item));
+      if (!event) continue;
+      if (event.trackingId) item.trackingId = event.trackingId;
+      if (event.code) item.code = event.code;
+    }
+  }
+
   refreshStatus() {
     return this.#run('status', async () => {
       const data = parseStatusPage(await this.fetch(STATUS_PAGE_URL, { timeoutMs: 60_000 }));
       if (!data.categories.length) throw new Error('Azure status page layout changed: no products found');
       const now = this.now();
       this.state.snapshot = { fetchedAt: now, data };
+      this.#linkEvents();
       const catalog = buildCatalog({ snapshot: data, filters: this.state.filters });
       this.tracker.observe(flaggedCells(catalog), now);
       await this.save();
@@ -143,12 +159,14 @@ export class Store {
       const { archive } = this.state.rss;
       const current = new Set(items.map((i) => i.id));
       for (const item of items) {
-        archive[item.id] = { ...item, firstSeen: archive[item.id]?.firstSeen ?? now, lastSeen: now, gone: false };
+        const known = archive[item.id];
+        archive[item.id] = { ...item, trackingId: known?.trackingId, code: known?.code, firstSeen: known?.firstSeen ?? now, lastSeen: now, gone: false };
       }
       for (const [id, item] of Object.entries(archive)) {
         if (!current.has(id)) item.gone = true;
         if (now - item.lastSeen > RSS_KEEP) delete archive[id];
       }
+      this.#linkEvents();
       this.state.rss.fetchedAt = now;
     });
   }

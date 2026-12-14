@@ -29,6 +29,8 @@ const WINDOWS = [
   ['Between 16:50 CST on 08 December 2025 and 02:00 CST on 09 December 2025 (China Standard Time) customers using Azure in China.', '2025-12-08', '2025-12-08T08:50', '2025-12-08T18:00'],
   // Two separate windows: use the earliest start and the latest end.
   ['Between 13:37 and 16:52 UTC on 18 March, and again between 23:20 UTC on 18 March and 00:30 UTC on 19 March, 2025, a combination of failures.', '2025-03-18', '2025-03-18T13:37', '2025-03-19T00:30'],
+  // The window can come at the end of the sentence instead of the start.
+  ['A platform issue caused some customers to experience failures when requesting managed identity tokens in the Australia East region, between 00:55 UTC and 06:28 UTC on 12 July 2024.', '2024-07-12', '2024-07-12T00:55', '2024-07-12T06:28'],
 ];
 
 for (const [text, date, start, end] of WINDOWS) {
@@ -39,6 +41,25 @@ for (const [text, date, start, end] of WINDOWS) {
     assert.equal(w.approximate, false);
   });
 }
+
+test('extractWindow anchors a window without years to the incident date, also across New Year', () => {
+  const cases = [
+    ['Between 22:00 UTC on 31 December and 02:00 UTC on 1 January, customers saw errors.', '2025-12-31', '2025-12-31T22:00', '2026-01-01T02:00'],
+    ['Between 22:00 UTC on 31 December 2025 and 02:00 UTC on 1 January, customers saw errors.', '2025-12-31', '2025-12-31T22:00', '2026-01-01T02:00'],
+    ['Between 22:00 UTC on 31 December and 02:00 UTC on 1 January 2026, customers saw errors.', '2025-12-31', '2025-12-31T22:00', '2026-01-01T02:00'],
+    ['Between 22:00 UTC on 30 September and 02:00 UTC on 1 October, customers saw errors.', '2026-09-30', '2026-09-30T22:00', '2026-10-01T02:00'],
+  ];
+  for (const [text, date, start, end] of cases) {
+    const w = extractWindow(text, { date });
+    assert.deepEqual([iso(w.start), iso(w.end), w.approximate], [start, end, false], text);
+  }
+});
+
+test('extractWindow does not take a time near an unrelated "between" for the impact window', () => {
+  const w = extractWindow('There was a communication problem between two services, which began at 10:00 UTC.', { date: '2024-07-12' });
+  assert.equal(iso(w.start), '2024-07-12T00:00');
+  assert.equal(w.approximate, true);
+});
 
 test('extractWindow handles a window that crosses midnight without dates', () => {
   const w = extractWindow('Between 22:00 UTC and 02:00 UTC on 5 June 2025, customers saw errors.', { date: '2025-06-05' });

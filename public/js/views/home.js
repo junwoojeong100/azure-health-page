@@ -2,15 +2,37 @@ import { poll } from '../api.js';
 import { getSummary } from '../data.js';
 import { barsSvg, installTooltips, legendHtml, windowDays } from '../bars.js';
 import { footer, masthead } from '../layout.js';
-import { esc, fmtShort, fmtStamp, fmtDay, LABEL, UPDATE_LABEL, storage, todayIso } from '../util.js';
+import { esc, fmtShort, fmtStamp, fmtDay, LABEL, UPDATE_LABEL, setHtml, storage, todayIso } from '../util.js';
 
 const prefs = storage('local');
 const session = storage('session');
 
+/** Official posts can run to several screens; past this many characters the rest folds away. */
+const FOLD_AFTER = 700;
+
+/** A long HTML body as its opening paragraphs plus the remainder in a native <details> (short ones unchanged). */
+function foldLong(html) {
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  const nodes = [...template.content.childNodes];
+  let shown = 0;
+  let cut = 0;
+  while (cut < nodes.length && shown < FOLD_AFTER) shown += nodes[cut++].textContent.length;
+  const rest = nodes.slice(cut);
+  if (rest.reduce((sum, node) => sum + node.textContent.length, 0) < FOLD_AFTER / 2) return html;
+
+  const markup = (list) => {
+    const holder = document.createElement('div');
+    holder.append(...list);
+    return holder.innerHTML;
+  };
+  return `${markup(nodes.slice(0, cut))}<details class="more"><summary>Show the rest of this update</summary>${markup(rest)}</details>`;
+}
+
 /** One update line: "**Resolved** - text" plus a timestamp, as on Statuspage. */
 export function updateHtml(update, incident, { stamp = fmtShort } = {}) {
   const label = UPDATE_LABEL[update.status] ?? 'Update';
-  const body = update.html ? `<div class="body">${update.body}</div>` : esc(update.body);
+  const body = update.html ? `<div class="body">${foldLong(update.body)}</div>` : esc(update.body);
   const more =
     update.status === 'postmortem'
       ? ` <a href="incidents/${encodeURIComponent(incident.id)}" data-link>Read the full review →</a>`
@@ -143,7 +165,7 @@ export function homeView(app, ctx) {
   function renderControls() {
     const { data } = state;
     const note = `<p class="components-uptime-link">Uptime over the past ${state.days.length} days. <a href="uptime" data-link>View historical uptime.</a></p>`;
-    $('controls').innerHTML = `<div class="filters">${regionSelect(data)}<input type="search" id="filter" placeholder="Filter services…" aria-label="Filter services" value="${esc(state.filter)}"></div>${note}`;
+    setHtml($('controls'), `<div class="filters">${regionSelect(data)}<input type="search" id="filter" placeholder="Filter services…" aria-label="Filter services" value="${esc(state.filter)}"></div>${note}`);
     controlsFor = data.zones.length;
   }
 
@@ -162,11 +184,11 @@ export function homeView(app, ctx) {
     state.index = new Map(data.groups.flatMap((g) => [[`g:${g.id}`, g], ...g.components.map((c) => [`p:${c.id}`, c])]));
 
     renderNotices(data.meta);
-    $('banners').innerHTML = bannersHtml(data);
+    setHtml($('banners'), bannersHtml(data));
     if (controlsFor === null) renderControls();
-    $('components').innerHTML = componentsHtml();
-    $('past').innerHTML = pastHtml(data);
-    $('foot').innerHTML = footer({ back: 'history', meta: data.meta });
+    setHtml($('components'), componentsHtml());
+    setHtml($('past'), pastHtml(data));
+    setHtml($('foot'), footer({ back: 'history', meta: data.meta }));
     ctx.setMeta(data.meta);
   }
 
@@ -195,12 +217,12 @@ export function homeView(app, ctx) {
     if (state.expanded.has(id)) state.expanded.delete(id);
     else state.expanded.add(id);
     session.set('expanded', [...state.expanded]);
-    $('components').innerHTML = componentsHtml();
+    setHtml($('components'), componentsHtml());
   };
   const onInput = (e) => {
     if (e.target.id !== 'filter') return;
     state.filter = e.target.value.trim().toLowerCase();
-    $('components').innerHTML = componentsHtml();
+    setHtml($('components'), componentsHtml());
   };
   const onChange = (e) => {
     if (e.target.id !== 'region') return;

@@ -188,6 +188,11 @@ h1, h2, h3 { margin: 0; font-weight: 500; }
 .update .body ul, .update .body ol { margin-bottom: 0; padding-left: 22px; }
 .update .body a { text-decoration: underline; }
 
+/* A long official post: its opening paragraphs, then the rest behind a native <details>. */
+.update details.more { margin-top: 8px; }
+.update details.more > summary { cursor: pointer; font-weight: 600; text-decoration: underline; }
+.update details.more[open] > summary { margin-bottom: 8px; }
+
 /* ---------- controls + components ---------- */
 
 .controls {
@@ -459,6 +464,7 @@ h1, h2, h3 { margin: 0; font-weight: 500; }
 .chip.impact-degraded_performance { color: var(--degraded); }
 .chip.impact-information { color: var(--information); }
 .chip { font-weight: 700; }
+.chip.ongoing { color: var(--text); text-transform: uppercase; letter-spacing: 0.04em; font-size: 12px; }
 
 @media (max-width: 640px) { .row { grid-template-columns: 1fr; gap: 2px; } }
 

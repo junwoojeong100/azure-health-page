@@ -27,7 +27,12 @@ const MIME = {
 
 async function resolveFile(pathname) {
   if (!pathname.startsWith(base)) return null;
-  const relative = decodeURIComponent(pathname.slice(base.length));
+  let relative;
+  try {
+    relative = decodeURIComponent(pathname.slice(base.length));
+  } catch {
+    return null; // malformed %-escape: a 404, not a crashed server
+  }
   const target = path.normalize(path.join(dir, relative));
   if (target !== dir && !target.startsWith(dir + path.sep)) return null;
   try {

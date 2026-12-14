@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import net from 'node:net';
 import { after, before, test } from 'node:test';
 import { DemoStore } from '../src/model/demo.js';
 import { startServer } from '../src/server/app.js';
@@ -64,6 +65,24 @@ test('incident list, detail and 404', async () => {
 
   const missing = await getJson('/api/incidents/nope');
   assert.equal(missing.res.status, 404);
+});
+
+test('a malformed %-escape in an incident id is a 404, not a server error', async () => {
+  const { res, body } = await getJson('/api/incidents/%E0%A4%A');
+  assert.equal(res.status, 404);
+  assert.equal(body.error, 'not_found');
+  assert.equal((await getJson('/api/incidents/DEMO-7K2P-W91')).res.status, 200, 'real ids still resolve');
+});
+
+test('a request target that is not a valid URL is a 400, not a server error', async () => {
+  const statusLine = await new Promise((resolve, reject) => {
+    const socket = net.connect(server.address().port, '127.0.0.1', () => socket.write('GET http://[::1 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n'));
+    let received = '';
+    socket.on('data', (chunk) => (received += chunk));
+    socket.on('close', () => resolve(received.split('\r\n')[0]));
+    socket.on('error', reject);
+  });
+  assert.match(statusLine, /^HTTP\/1\.1 400 /);
 });
 
 test('GET /api/uptime returns twelve monthly values per component', async () => {

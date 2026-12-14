@@ -144,31 +144,54 @@ export function installTooltips(root, lookup) {
     return Math.min(n - 1, Math.max(0, Math.floor(((clientX - left) / width) * n)));
   };
 
-  root.addEventListener('pointermove', (e) => {
-    const svg = e.target.closest?.('svg.uptime-bars');
-    if (svg && e.pointerType !== 'touch') show(svg, indexAt(svg, e.clientX));
-  });
-  root.addEventListener('pointerout', (e) => {
-    if (!e.target.closest?.('svg.uptime-bars')) return;
-    if (e.relatedTarget?.closest?.('svg.uptime-bars, #uptime-tooltip')) return;
-    scheduleHide();
-  });
-  root.addEventListener('click', (e) => {
-    const svg = e.target.closest?.('svg.uptime-bars');
-    if (svg) show(svg, indexAt(svg, e.clientX));
-  });
-  root.addEventListener('keydown', (e) => {
-    const svg = e.target.closest?.('svg.uptime-bars');
-    if (!svg || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
-    e.preventDefault();
-    const n = Number(svg.dataset.n);
-    const current = active?.svg === svg ? active.index : n - 1;
-    const next = { ArrowLeft: current - 1, ArrowRight: current + 1, Home: 0, End: n - 1 }[e.key];
-    show(svg, Math.min(n - 1, Math.max(0, next)));
-  });
-  root.addEventListener('focusout', (e) => {
-    if (e.target.closest?.('svg.uptime-bars')) scheduleHide();
-  });
+  // `root` outlives the view (it is the app container), so its listeners must go when the view does.
+  const listeners = new AbortController();
+  const { signal } = listeners;
+  root.addEventListener(
+    'pointermove',
+    (e) => {
+      const svg = e.target.closest?.('svg.uptime-bars');
+      if (svg && e.pointerType !== 'touch') show(svg, indexAt(svg, e.clientX));
+    },
+    { signal },
+  );
+  root.addEventListener(
+    'pointerout',
+    (e) => {
+      if (!e.target.closest?.('svg.uptime-bars')) return;
+      if (e.relatedTarget?.closest?.('svg.uptime-bars, #uptime-tooltip')) return;
+      scheduleHide();
+    },
+    { signal },
+  );
+  root.addEventListener(
+    'click',
+    (e) => {
+      const svg = e.target.closest?.('svg.uptime-bars');
+      if (svg) show(svg, indexAt(svg, e.clientX));
+    },
+    { signal },
+  );
+  root.addEventListener(
+    'keydown',
+    (e) => {
+      const svg = e.target.closest?.('svg.uptime-bars');
+      if (!svg || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+      e.preventDefault();
+      const n = Number(svg.dataset.n);
+      const current = active?.svg === svg ? active.index : n - 1;
+      const next = { ArrowLeft: current - 1, ArrowRight: current + 1, Home: 0, End: n - 1 }[e.key];
+      show(svg, Math.min(n - 1, Math.max(0, next)));
+    },
+    { signal },
+  );
+  root.addEventListener(
+    'focusout',
+    (e) => {
+      if (e.target.closest?.('svg.uptime-bars')) scheduleHide();
+    },
+    { signal },
+  );
   const onTipEnter = () => clearTimeout(hideTimer);
   const onTipClick = (e) => {
     if (e.target.closest('a')) hide();
@@ -182,6 +205,7 @@ export function installTooltips(root, lookup) {
   document.addEventListener('click', onDocClick);
 
   return () => {
+    listeners.abort();
     tip.removeEventListener('pointerenter', onTipEnter);
     tip.removeEventListener('pointerleave', scheduleHide);
     tip.removeEventListener('click', onTipClick);

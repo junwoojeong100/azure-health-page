@@ -1,6 +1,6 @@
 import { getIncidentList } from '../data.js';
 import { footer, masthead } from '../layout.js';
-import { esc, fmtDayShort, fmtMonth, LABEL, plural, truncate } from '../util.js';
+import { esc, fmtDayShort, fmtMonth, LABEL, plural, setHtml, truncate } from '../util.js';
 
 const MONTHS_PER_PAGE = 6;
 
@@ -30,6 +30,7 @@ function rowHtml(incident, names) {
     ? scoped.length ? `${plural(scoped.length, 'region')} + global` : 'Global'
     : scoped.length ? plural(scoped.length, 'region') : '';
   const meta = [
+    incident.status === 'resolved' ? '' : '<span class="chip ongoing">Ongoing</span>',
     `<span class="chip impact-${incident.impact}">${esc(LABEL[incident.impact])}</span>`,
     incident.source === 'pir' ? `<span>Tracking ID ${esc(incident.id)}</span>` : '',
     products.length ? `<span>${esc(plural(products.length, 'service'))}</span>` : '',
@@ -105,12 +106,12 @@ export function historyView(app, ctx) {
           .join('')
       : '<div class="empty">No incidents match your search.</div>';
 
-    $('list').innerHTML = `${body}<div class="pager">
+    setHtml($('list'), `${body}<div class="pager">
         <button type="button" data-page="-1" ${state.page === 0 ? 'disabled' : ''}>← Newer</button>
         <span class="none">Page ${state.page + 1} of ${pages}</span>
         <button type="button" data-page="1" ${state.page >= pages - 1 ? 'disabled' : ''}>Older →</button>
-      </div>`;
-    $('foot').innerHTML = footer({ back: 'current' });
+      </div>`);
+    setHtml($('foot'), footer({ back: 'current' }));
   }
 
   getIncidentList({ signal: state.controller.signal })

@@ -21,7 +21,12 @@ function timelineHtml(incident) {
 }
 
 export function incidentView(app, ctx, { params }) {
-  const id = decodeURIComponent(params[0]);
+  let id = params[0];
+  try {
+    id = decodeURIComponent(id);
+  } catch {
+    /* malformed %-escape: look it up as typed, which ends in the "not found" view */
+  }
   app.innerHTML = `${masthead()}<div id="detail"><div class="skeleton"></div></div><div id="foot"></div>`;
   const $ = (sel) => app.querySelector(sel);
   const controller = new AbortController();
@@ -33,7 +38,7 @@ export function incidentView(app, ctx, { params }) {
       const isPir = incident.source === 'pir';
       const sub = [
         'Incident Report for Azure',
-        isPir ? `Tracking ID ${esc(incident.id)}` : '',
+        incident.trackingId ? `Tracking ID ${esc(incident.trackingId)}` : '',
         incident.approximate ? 'Impact window is approximate' : '',
         incident.preliminary ? 'Preliminary review' : '',
       ]

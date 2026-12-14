@@ -70,6 +70,31 @@ export function truncate(text, max) {
   return `${(space > max * 0.6 ? cut.slice(0, space) : cut).replace(/[\s,;:.-]+$/, '')}…`;
 }
 
+/** Selector that finds `el` again after its container is re-rendered, by the attribute that identifies it. */
+function focusSelector(el) {
+  for (const attr of ['data-toggle', 'data-page', 'data-key', 'id']) {
+    const value = el.getAttribute?.(attr);
+    if (value) return `[${attr}="${CSS.escape(value)}"]`;
+  }
+  return null;
+}
+
+const rendered = new WeakMap();
+
+/**
+ * Replace a container's HTML without dropping the user's place: identical HTML is left alone (the periodic
+ * refresh would otherwise reset focus and hover state every minute), and keyboard focus returns to the same
+ * control (an expander, a pager button, a bar, a select) after a real change.
+ */
+export function setHtml(container, html) {
+  if (rendered.get(container) === html) return;
+  const active = document.activeElement;
+  const selector = active && container.contains(active) ? focusSelector(active) : null;
+  container.innerHTML = html;
+  rendered.set(container, html);
+  if (selector) container.querySelector(selector)?.focus({ preventScroll: true });
+}
+
 export function storage(kind) {
   const target = kind === 'session' ? window.sessionStorage : window.localStorage;
   return {

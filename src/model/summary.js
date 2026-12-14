@@ -25,6 +25,8 @@ export function incidentView(incident) {
 export function incidentDetail(incident, catalog) {
   return {
     ...incidentView(incident),
+    // A PIR is filed under its Tracking ID; an official post carries the one the status page gave its event.
+    trackingId: incident.trackingId ?? (incident.source === 'pir' ? incident.id : null),
     preliminary: incident.preliminary ?? false,
     summary: incident.summary,
     intro: incident.intro ?? '',
