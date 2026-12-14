@@ -127,6 +127,8 @@ module environment 'br/public:avm/res/app/managed-environment:0.17.0' = {
       {
         name: 'to-log-analytics'
         workspaceResourceId: logAnalytics.outputs.resourceId
+        // Azure Monitor does not return this for Container Apps environments, so what-if always lists it as a change.
+        // The two categories below are written to the resource-specific tables either way.
         logAnalyticsDestinationType: 'Dedicated'
         // Not ContainerAppHTTPLogs: request logs could use up the workspace's small daily cap and cut off the console logs.
         logCategoriesAndGroups: [

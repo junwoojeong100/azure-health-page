@@ -149,7 +149,10 @@ azd show        # 엔드포인트 출력
 유지 관리) 초기화됩니다. 아카이브는 약 40초 안에 Azure에서 다시 구성되고, 직접 관측한 장애 타임라인만 새로 시작합니다.
 리플리카가 바뀌어도 `state.json`을 유지하려면 `enablePersistentState`를 `true`로 설정하세요(`infra/main.bicep`의 기본값을
 바꾸거나 `infra/main.parameters.json`에 추가). 그러면 Azure Files 공유를 마운트합니다. 스토리지 계정 키 접근과 퍼블릭 네트워크
-접근이 필요하며, Azure Policy가 이를 강제로 끄는 구독에서는 마운트가 `mount error(13): Permission denied`로 실패합니다.
+접근이 필요하며, Azure Policy가 이를 강제로 끄는 구독에서는 마운트가 `mount error(13): Permission denied`로 실패합니다. 실패한
+시도는 스토리지 계정과 환경의 `state` 스토리지 항목을 남기는데, `enablePersistentState`가 `false`이면 둘 다 템플릿에 없으므로
+`azd provision`은 그대로 둡니다. 직접 삭제하세요. 환경 항목을 먼저 지웁니다: `az containerapp env storage remove -g <리소스 그룹>
+-n <환경> --storage-name state --yes`, 그다음 `az storage account delete -g <리소스 그룹> -n <스토리지 계정> --yes`.
 
 ### 로그
 
@@ -183,6 +186,8 @@ ContainerAppConsoleLogs
 서버가 출력한 모든 줄을 보려면 `where` 줄을 빼세요.
 
 작업 영역 없이도 실시간 출력은 `az containerapp logs show -g <리소스 그룹> -n <앱> --tail 50`으로 볼 수 있습니다.
+한 줄은 기록된 지 약 5분 뒤에 작업 영역에 도착하고, 진단 설정을 만든 직후의 첫 로그는 10~15분 걸릴 수 있으므로, 변경 직후 테이블이
+비어 있어도 로깅이 고장 난 것은 아닙니다.
 
 ## 정적 빌드 (GitHub Pages 등 정적 호스팅)
 
