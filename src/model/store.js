@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fetchText } from '../lib/fetch.js';
@@ -40,6 +40,9 @@ const hashOf = (text) => createHash('sha1').update(text).digest('hex').slice(0, 
  * a restart serves immediately.
  */
 export class Store {
+  #saving = Promise.resolve();
+  #writes = 0;
+
   constructor({
     dataDir = 'data',
     fetch = fetchText,
@@ -82,12 +85,27 @@ export class Store {
     }
   }
 
-  async save() {
+  /**
+   * Persist the state. Status, history and tagging refreshes all save, and in a container the pid is always 1, so
+   * overlapping writes shared one temp file and the second rename failed with ENOENT. Writes are queued instead.
+   */
+  save() {
+    const write = this.#saving.then(() => this.#write());
+    this.#saving = write.catch(() => {});
+    return write;
+  }
+
+  async #write() {
     this.state.observed = this.tracker.toJSON();
     await mkdir(this.dataDir, { recursive: true });
-    const tmp = `${this.statePath}.${process.pid}.tmp`;
-    await writeFile(tmp, JSON.stringify(this.state));
-    await rename(tmp, this.statePath);
+    const tmp = `${this.statePath}.${process.pid}.${(this.#writes += 1)}.tmp`;
+    try {
+      await writeFile(tmp, JSON.stringify(this.state));
+      await rename(tmp, this.statePath);
+    } catch (error) {
+      await rm(tmp, { force: true });
+      throw error;
+    }
   }
 
   /** Run a refresh task once at a time, recording (not throwing) failures. */

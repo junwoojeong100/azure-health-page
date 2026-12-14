@@ -1,7 +1,7 @@
 import { statusPageHtml } from './helpers.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cellCode, parseStatusPage } from '../src/azure/status-page.js';
+import { cellCode, parseLastUpdated, parseStatusPage } from '../src/azure/status-page.js';
 
 test('cellCode maps Azure status labels', () => {
   assert.equal(cellCode('Good'), 'g');
@@ -60,25 +60,65 @@ test('reports no events when the page says there are no active events', () => {
   assert.deepEqual(parseStatusPage(statusPageHtml()).events, []);
 });
 
-test('reports events listed under Current Impact (text and sanitised html)', () => {
-  const { events } = parseStatusPage(
-    statusPageHtml({
-      event: '<span>Investigating - <a href="https://example.com/x" onclick="evil()">Azure Front Door</a> connectivity issues<script>alert(1)</script></span>',
-    }),
-  );
+const STORAGE_EVENT = {
+  title: 'Azure Storage experiencing issues across multiple regions',
+  trackingId: 'YG6T-SK8',
+  body: '<p><strong>What happened</strong></p><p>Starting at approximately 17:30 UTC on 13 December 2026, we identified an issue affecting <a href="https://example.com/x" onclick="evil()">Azure Storage</a>.</p><script>alert(1)</script><p><strong>Next steps</strong></p><p>We will update within 30 minutes.</p>',
+  updated: '00:07 UTC on 14 December 2026',
+};
+
+test('reports an active event from its block: title, tracking id, severity, sanitised body and last update', () => {
+  const { events } = parseStatusPage(statusPageHtml({ events: [STORAGE_EVENT] }));
   assert.equal(events.length, 1);
-  assert.match(events[0].text, /Azure Front Door connectivity issues/);
-  assert.ok(!events[0].text.includes('alert'));
-  assert.ok(!events[0].html.includes('onclick'));
-  assert.ok(!events[0].html.includes('<script'));
-  assert.match(events[0].html, /rel="noopener noreferrer"/);
+  const [event] = events;
+  assert.equal(event.title, 'Azure Storage experiencing issues across multiple regions');
+  assert.equal(event.trackingId, 'YG6T-SK8');
+  assert.equal(event.code, 'w');
+  assert.equal(event.updatedAt, Date.UTC(2026, 11, 14, 0, 7));
+  assert.match(event.text, /^What happened\nStarting at approximately 17:30 UTC/);
+  assert.ok(!/last updated|Warning|alert/.test(event.text), 'icon label, timestamp line and scripts are not part of the text');
+  assert.ok(!event.html.includes('onclick') && !event.html.includes('<script'));
+  assert.ok(!/<p>\s*<\/p>/.test(event.html), 'no empty paragraphs left by the nested <p> markup');
+  assert.match(event.html, /rel="noopener noreferrer"/);
 });
 
-test('an event row split across several cells is joined into one event', () => {
+test('the Current Impact matrix of affected services is not read as events', () => {
   const { events } = parseStatusPage(
-    statusPageHtml({ event: 'Azure Cosmos DB</td><td>West Europe</td><td>Investigating connectivity failures' }),
+    statusPageHtml({ events: [STORAGE_EVENT], impacted: ['Virtual Machines', 'Azure Cosmos DB', 'Key Vault'] }),
   );
+  assert.deepEqual(events.map((e) => e.title), ['Azure Storage experiencing issues across multiple regions']);
+});
+
+test('each event block is its own event, with the severity of its icon', () => {
+  const { events } = parseStatusPage(
+    statusPageHtml({
+      events: [
+        { title: 'Azure Front Door connectivity issues', trackingId: 'AAAA-111', label: 'Critical', body: '<p>Customers cannot connect.</p>' },
+        { title: 'Planned maintenance notice', trackingId: 'BBBB-222', label: 'Information', body: '<p>Heads up.</p>' },
+      ],
+    }),
+  );
+  assert.deepEqual(
+    events.map((e) => [e.trackingId, e.code, e.title, e.updatedAt]),
+    [
+      ['AAAA-111', 'c', 'Azure Front Door connectivity issues', null],
+      ['BBBB-222', 'i', 'Planned maintenance notice', null],
+    ],
+  );
+});
+
+test('unfamiliar event markup falls back to the text of the events container', () => {
+  const html = statusPageHtml().replace(
+    '<div class="row incidents-alignment"><div class="col-12"></div></div>',
+    '<div class="row incidents-alignment"><div class="col-12"><div class="notice"><p>Investigating connectivity issues in West Europe. Next update in 30 minutes.</p></div></div></div>',
+  );
+  const { events } = parseStatusPage(html);
   assert.equal(events.length, 1);
-  assert.equal(events[0].text, 'Azure Cosmos DB — West Europe — Investigating connectivity failures');
-  assert.equal((events[0].html.match(/<p>/g) ?? []).length, 3);
+  assert.equal(events[0].title, 'Investigating connectivity issues in West Europe.');
+  assert.equal(events[0].code, 'w');
+});
+
+test('parseLastUpdated reads the post timestamp and nothing else', () => {
+  assert.equal(parseLastUpdated('This message was last updated at 00:07 UTC on 14 December 2026'), Date.UTC(2026, 11, 14, 0, 7));
+  assert.equal(parseLastUpdated('We will provide an update at 09:00 UTC on 14 December 2026'), null);
 });

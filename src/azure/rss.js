@@ -11,9 +11,19 @@ const parseDate = (raw) => {
   return Number.isNaN(ms) ? null : ms;
 };
 
-export function inferStatus(text) {
-  const t = text.toLowerCase();
-  if (/\b(resolved|mitigated|restored|recovered)\b/.test(t)) return 'resolved';
+const RESOLVED_TITLE = /^\W*(?:resolved|mitigated)\b|\b(?:resolved|mitigated)\W*$/i;
+const RESOLVED_LEAD =
+  /^\W*(?:resolved|mitigated)\b|^(?:this|the)\s+(?:issue|incident|event|outage|impact)\b[^.]*?\b(?:has\s+been|have\s+been|is\s+now|was)\s+(?:fully\s+|now\s+)*(?:resolved|mitigated)\b/i;
+
+/**
+ * Status of a post in the feed. Only the title and the opening line can say "resolved": a long update about
+ * an ongoing incident routinely mentions "recovered" servers or "mitigation", and an item that is still
+ * listed is active (an item that drops out of the feed is marked resolved by the store).
+ */
+export function inferStatus(text, title = '') {
+  const lead = text.split('\n').find(Boolean) ?? '';
+  if (RESOLVED_TITLE.test(title) || RESOLVED_LEAD.test(lead)) return 'resolved';
+  const t = `${title} ${text}`.toLowerCase();
   if (/\bmonitoring\b/.test(t)) return 'monitoring';
   if (/\b(identified|root cause)\b/.test(t)) return 'identified';
   return 'investigating';
@@ -39,7 +49,7 @@ export function parseRss(xml) {
         html,
         text,
         categories: item.children('category').map((__, c) => collapse($(c).text())).get(),
-        status: inferStatus(`${title} ${text}`),
+        status: inferStatus(text, title),
       };
     })
     .get();
